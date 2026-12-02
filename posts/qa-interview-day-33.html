@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="This is an invented scenario. The product, numbers and team setup are made up for illustration.">
+  <meta name="color-scheme" content="light">
+  <title>A developer messages you: &quot;Can you stop filing tickets on the reconciliation work until Thursday? I know it&#39;s half-built, and every ticket you open shows up on the bug dashboard my manager reviews.&quot; What do you do? | QA Field Notes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/qa-blog/assets/site.css">
+  <script src="/qa-blog/assets/site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/qa-blog/" aria-label="QA Field Notes home"><span class="brand-mark" aria-hidden="true">Q<span>A</span></span><span>QA Field Notes</span></a>
+      <nav aria-label="Main navigation"><a href="/qa-blog/#thinking">Learning blog</a><a href="/qa-blog/#interview">Interview Q&A</a></nav>
+    </div>
+  </header>
+<main class="article-width">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/qa-blog/">All writing</a><span aria-hidden="true">/</span><span>Interview Q&A</span><span aria-hidden="true">/</span><span>Day 33</span></nav>
+  <article class="article-body"><h1 id="qa-interview-qa--day-33">QA Interview Q&amp;A — Day 33</h1>
+<h2
+id="question-a-developer-messages-you-can-you-stop-filing-tickets-on-the-reconciliation-work-until-thursday-i-know-its-half-built-and-every-ticket-you-open-shows-up-on-the-bug-dashboard-my-manager-reviews-what-do-you-do">Question:
+A developer messages you: "Can you stop filing tickets on the
+reconciliation work until Thursday? I know it's half-built, and every
+ticket you open shows up on the bug dashboard my manager reviews." What
+do you do?</h2>
+<p><em>This is an invented scenario. The product, numbers and team setup
+are made up for illustration.</em></p>
+<p><strong>Context:</strong> You test a retail-media advertising
+platform. A developer is building a new <strong>spend-reconciliation
+job</strong>. Each month it compares the impressions the ad server
+logged with the amounts in the billing ledger. It flags discrepancies
+and produces the figures for advertiser invoices. The first real invoice
+run is on the 1st of next month. Thursday leaves three working days
+before that run.</p>
+<p>Since Monday you have opened six tickets against the work. Two were
+about things the developer had not built yet. The team's dashboard
+counts open bugs per assignee, and the engineering manager reviews it
+every week.</p>
+<hr />
+<h2 id="answer">Answer</h2>
+<h3 id="the-short-version">The short version</h3>
+<p>I agree to stop opening tickets for known gaps in unfinished work. I
+don't agree to stop telling people about problems. Some findings will
+still get a ticket straight away: anything outside their unfinished
+work, anything another team depends on, and anything already affecting
+real money or data. I'd suggest we change where findings go, not whether
+they're shared. I'd also raise the dashboard as a separate problem, and
+I'd do that with the developer, not about them.</p>
+<p>A weak answer picks a side: "Process says every bug gets logged" or
+"Sure, I'll wait." The request actually bundles three separate problems,
+and each one needs a different response.</p>
+<h3 id="separate-the-three-problems-inside-the-request">Separate the
+three problems inside the request</h3>
+<ol type="1">
+<li><strong>Noise.</strong> Two of my six tickets described things the
+developer already knew were unbuilt. Those tickets told them nothing
+new, and they cost them time to read, comment on and close. That
+complaint is fair.</li>
+<li><strong>Measurement.</strong> The dashboard turns my findings into a
+judgment about their performance. That pressure is real. It is also a
+team problem, not something the two of us can fix privately.</li>
+<li><strong>Timing.</strong> "Wait until Thursday" means the developer
+gets no feedback during the days when feedback is cheapest. With the
+invoice run on the 1st, a problem found on Thursday has three days to be
+fixed. The same problem found today has six.</li>
+</ol>
+<p>James Bach describes bug reporting as a pipeline with several stages.
+A real problem must be produced, observed, understood and checked
+against an oracle (a reliable way to tell whether a result is right).
+Then it has to reach someone who thinks it matters, and every stage can
+block a good bug (<a
+href="https://www.satisfice.com/blog/archives/487131">Unclogging the Bug
+Pipeline</a>). Here the block is at the last stage. If the developer
+reads my reports as a threat to their review, good information stops
+getting through. My job is to unblock that stage, not to win an argument
+about ticket hygiene.</p>
+<h3 id="what-id-reply-in-the-next-ten-minutes">What I'd reply in the
+next ten minutes</h3>
+<p>Something like:</p>
+<blockquote>
+<p>"Fair point. Two of those were things you'd already told me weren't
+built, and I shouldn't have ticketed them. Let's do this: while it's a
+draft, I'll put findings as comments on your draft PR, or in a shared
+notes doc if you prefer. Could you list what's deliberately not done
+yet, so I don't trip over it? I'll still open tickets for anything
+outside your change or anything that touches the live ledger, and I'll
+tell you before I do. Also, can we do 30 minutes tomorrow where you walk
+me through the matching logic?"</p>
+</blockquote>
+<p>I also ask three questions, because the answers change my
+testing:</p>
+<ul>
+<li><strong>What's deliberately unfinished?</strong> Currency
+conversion, late-arriving events, credit notes? That list becomes my
+"don't report, do watch" list.</li>
+<li><strong>Where do you want me looking now?</strong> The developer
+usually knows which part they're least sure about.</li>
+<li><strong>What does the job write to, and where?</strong> If it writes
+to a shared ledger in staging, other teams can be affected.</li>
+</ul>
+<p>A draft PR is a natural place for this feedback. On GitHub, a draft
+pull request can't be merged, and code owners aren't automatically asked
+to review it. Marking it "ready for review" sends those review requests
+(<a
+href="https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/about-pull-requests">GitHub
+Docs: About pull requests</a>). So the draft gives us a shared, visible
+space for early findings, and "ready for review" gives us a clear
+checkpoint. Other tools have similar features, but check how yours
+behaves.</p>
+<h3 id="how-i-sort-findings-from-now-on">How I sort findings from now
+on</h3>
+<table>
+<thead>
+<tr>
+<th>What I find</th>
+<th>Where it goes</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A known gap in the unfinished work (e.g., currency conversion not
+built yet)</td>
+<td>Nowhere new. It's already on their list</td>
+<td>Reporting it adds no information</td>
+</tr>
+<tr>
+<td>A problem in the unfinished work that they probably don't know
+about</td>
+<td>PR comment or notes, <strong>and I tell them the same
+day</strong></td>
+<td>This is the early feedback the arrangement exists for</td>
+</tr>
+<tr>
+<td>A problem outside their change (an existing service, an upstream
+export, the shared environment)</td>
+<td>Ticket now, assigned to whoever owns that area</td>
+<td>The developer can't fix it, and the owner needs to know</td>
+</tr>
+<tr>
+<td>Anything affecting real money, production data or security, or
+something another team relies on</td>
+<td>Ticket now, plus a message to the people affected</td>
+<td>Delaying this hides risk from people who need it</td>
+</tr>
+<tr>
+<td>When the PR is marked ready for review</td>
+<td>Every open note is resolved, turned into a ticket, or explicitly
+accepted with a name next to it</td>
+<td>Nothing quietly disappears at handoff</td>
+</tr>
+</tbody>
+</table>
+<p>Here's how that plays out with four invented findings:</p>
+<ul>
+<li><strong>The job has no currency conversion yet.</strong> The
+developer already knows. I add a row to my test notes to verify it later
+and file nothing.</li>
+<li><strong>Impressions get counted twice after a batch is
+replayed.</strong> If the event consumer restarts and processes a batch
+again, the job counts those impressions twice. Suppose an advertiser
+spends €40,000 a month and 1.5% of events are replayed. That would
+overbill them by about €600, which is exactly the kind of error
+reconciliation exists to catch. I tell the developer right away with the
+reproduction data. If the double counting comes from shared ingestion
+code rather than their new job, it also gets a ticket for the ingestion
+owner.</li>
+<li><strong>The existing invoice preview uses the wrong month
+boundary.</strong> It cuts the month off in UTC, but advertisers are
+billed in local time. That's production behaviour and not part of this
+work, so it gets a ticket today, whatever is on the dashboard.</li>
+<li><strong>A reconciliation run wiped another team's test
+data.</strong> It deleted fixtures in the shared staging ledger. I tell
+the environment owner and that team now. That isn't a judgment on the
+developer. Other people are blocked.</li>
+</ul>
+<h3 id="handling-the-dashboard-without-overstepping">Handling the
+dashboard without overstepping</h3>
+<p>I don't run the dashboard and I don't manage the developer. Quietly
+bending my reporting so the numbers look better would be its own way of
+hiding information. So I raise it openly, and I give the developer the
+choice of how:</p>
+<blockquote>
+<p>"I think the dashboard is mixing two things: feedback on work in
+progress, and defects in work that's been handed over. Do you want to
+raise that, or shall we bring it to retro together?"</p>
+</blockquote>
+<p>In the retro or planning meeting, I'd suggest a <strong>working
+agreement</strong> instead of complaining about the metric:</p>
+<blockquote>
+<p>"Proposal: findings on draft work go in the PR and aren't counted as
+bugs. Anything found after 'ready for review,' anything outside the
+change, and anything touching the live ledger is a ticket. We'd try it
+for two sprints and see whether the review moves earlier and fewer
+problems come up after handoff."</p>
+</blockquote>
+<p>Then I write down the agreement and its edge cases, including who
+decides when it's unclear whether something counts as "outside the
+change."</p>
+<p>Michael Bolton and James Bach's Rapid Software Testing describes
+testing's job as helping "the business, managers, and developers decide
+whether the product they've got is the product they want" (<a
+href="https://developsense.com/about-rapid-software-testing">DevelopSense:
+About Rapid Software Testing</a>). That line covers both sides of this
+situation. Developers are one audience for testing information, so early
+findings should reach them in a form they can use. Managers are another
+audience, so problems that matter to the business shouldn't disappear
+because a dashboard makes them awkward.</p>
+<h3 id="evidence-id-look-for-before-taking-a-position">Evidence I'd look
+for before taking a position</h3>
+<ul>
+<li>What the dashboard actually counts: open tickets, tickets per
+assignee, or something else. Also how it's used in practice, which may
+differ from how it was intended.</li>
+<li>Whether the work is in a draft PR, a feature branch, or already
+merged behind a flag. That decides what counts as "in progress."</li>
+<li>The real deadline: when the first invoice run is, and who signs off
+on invoice figures. That might be finance, ad operations or product. It
+isn't QA.</li>
+<li>What the job reads from and writes to in each environment.</li>
+</ul>
+<h3 id="common-weak-answers">Common weak answers</h3>
+<ul>
+<li><strong>"Every bug must be logged, that's the process."</strong>
+This defends the process and ignores the real cost. It also teaches
+developers to hide work from QA until the last minute.</li>
+<li><strong>"OK, I'll wait until Thursday."</strong> That gives up the
+cheapest feedback window just before a deadline with real money
+involved.</li>
+<li><strong>"OK, I'll just DM you everything."</strong> Nothing is
+written down, nobody else can see the risk, and a second developer or a
+handoff loses it all.</li>
+<li><strong>Going straight to the manager about the dashboard.</strong>
+You might have a point, but the developer will see it as going over
+their head, and you lose their trust.</li>
+<li><strong>Agreeing to hold back problems outside the developer's
+work.</strong> That's no longer about protecting someone from noise.
+It's keeping risk away from the people who own it.</li>
+</ul>
+<h3 id="something-to-practise">Something to practise</h3>
+<p>Write a five-line "where findings go" agreement for your own team.
+Cover: draft work, work that's been handed over, problems outside the
+change, anything with production or money impact, and what happens to
+open notes at "ready for review." Then try it on your last ten bug
+reports. Which ones would have gone somewhere else?</p>
+<hr />
+<h3 id="follow-up-questions">Follow-up questions</h3>
+<ol type="1">
+<li><strong>"I'd rather you didn't test it at all until
+Thursday."</strong> How does your answer change? What would you test
+elsewhere in the meantime, such as the input data, the ledger, or the
+month-boundary rules, so Thursday isn't your first look?</li>
+<li><strong>The engineering manager asks why bugs on this feature
+dropped to zero this week.</strong> What do you say, accurately, without
+making the developer look bad and without overselling how well things
+are going?</li>
+</ol>
+<hr />
+<h2 id="sources">Sources</h2>
+<ul>
+<li>James Bach, <a
+href="https://www.satisfice.com/blog/archives/487131">"Unclogging the
+Bug Pipeline"</a>, Satisfice (2020). Describes bug reporting as a
+pipeline, where a problem must reach someone who thinks it matters. It
+frames the problem here as reports not getting through, not a process
+violation. It also argues that demanding reproducibility before a report
+can discourage good reports, which supports passing early, rough
+findings to developers instead of filtering them out.</li>
+<li>Michael Bolton / DevelopSense, <a
+href="https://developsense.com/about-rapid-software-testing">"About
+Rapid Software Testing"</a>. Describes testing as serving the business,
+managers and developers. This supports giving developers early feedback
+while keeping business-relevant risk visible to everyone else.</li>
+<li>GitHub Docs, <a
+href="https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/about-pull-requests">"About
+pull requests"</a>. The primary source for how draft pull requests
+behave: they can't be merged, code owners aren't auto-requested, and
+marking one ready for review sends those requests. It's the technical
+basis for using the draft PR as the place for early findings and "ready
+for review" as the checkpoint.</li>
+</ul>
+</article>
+  <nav class="article-neighbors" aria-label="More articles"><a href="/qa-blog/posts/qa-interview-day-32.html" rel="prev"><span>Previous</span>&quot;Advertisers can change their daily budget at any time, effective immediately.&quot; The product owner says it&#39;s a two-pointer: &quot;It&#39;s one field.&quot; The team wants to estimate in five minutes. What do you ask before anyone votes, and what do you write down?</a><a href="/qa-blog/posts/qa-interview-day-34.html" rel="next"><span>Next</span>Four in ten new publishers see &quot;You&#39;re live!&quot; and earn almost nothing in their first week. Support calls it a publisher setup problem. Is it a product problem? How would you, as QA, make that case without owning the backlog?</a></nav>
+  <a class="back-link" href="/qa-blog/">← Back to all writing</a>
+</main>
+  <footer class="site-footer"><div class="content-width"><span>QA Field Notes</span><span>Testing, quality, and the decisions between them.</span></div></footer>
+</body>
+</html>

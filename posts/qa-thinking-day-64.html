@@ -1,0 +1,539 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="You come in on Monday and find a report from the testing agent that ran overnight:">
+  <meta name="color-scheme" content="light">
+  <title>&quot;14 Passed, 3 Healed&quot;: Check an AI Agent&#39;s Test Report Before You Trust the Green | QA Field Notes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/qa-blog/assets/site.css">
+  <script src="/qa-blog/assets/site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/qa-blog/" aria-label="QA Field Notes home"><span class="brand-mark" aria-hidden="true">Q<span>A</span></span><span>QA Field Notes</span></a>
+      <nav aria-label="Main navigation"><a href="/qa-blog/#thinking">Learning blog</a><a href="/qa-blog/#interview">Interview Q&A</a></nav>
+    </div>
+  </header>
+<main class="article-width">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/qa-blog/">All writing</a><span aria-hidden="true">/</span><span>Learning blog</span><span aria-hidden="true">/</span><span>Day 64</span></nav>
+  <article class="article-body"><h1 id="qa-thinking--day-64">QA Thinking — Day 64</h1>
+<h2
+id="14-passed-3-healed-check-an-ai-agents-test-report-before-you-trust-the-green">"14
+Passed, 3 Healed": Check an AI Agent's Test Report Before You Trust the
+Green</h2>
+<p>You come in on Monday and find a report from the testing agent that
+ran overnight:</p>
+<blockquote>
+<p>Data export feature: 14/14 tests passing. 3 tests healed
+automatically (locator update, wait adjustment, expectation update). 1
+test skipped: functionality appears broken. Download links verified to
+expire after 10 minutes.</p>
+</blockquote>
+<p>There are two lazy ways to read this. One is "great, ship it." The
+other is "AI output, ignore it." Both skip the actual work, which is to
+check every claim in the report against the evidence behind it. A green
+run doesn't show that the product works. It shows that the checks that
+ran, with the expectations they had when they ran, didn't fail. If the
+agent changed some of those expectations overnight, you need to know
+which ones and who agreed to the change.</p>
+<p>Day 50 set up the end-to-end agentic workflow, and Day 60 kept a
+business oracle intact through a reward journey. Today covers the last
+three stages: <strong>execution evidence → diagnosis → reviewed
+repair</strong>. In those stages a test suite can quietly stop testing
+the requirement it was written for.</p>
+<hr />
+<h3 id="prerequisites-and-terms">Prerequisites and terms</h3>
+<p>You should already be comfortable reading Playwright or similar test
+code, making HTTP requests to an API, and reading a CI log.</p>
+<ul>
+<li><strong>Oracle:</strong> the source you use to decide whether a
+result is a problem. Examples include an agreed rule, a spec, a
+comparable product, or a user expectation.</li>
+<li><strong>Healer:</strong> Playwright's built-in repair agent.
+According to the <a
+href="https://playwright.dev/docs/test-agents">Playwright test agents
+documentation</a>, when a test fails it replays the failing steps, looks
+at the current UI, suggests a patch such as a locator update, wait
+adjustment or data fix, and reruns the test. Its output is either a
+passing test or a <em>skipped</em> test if it decides the functionality
+itself is broken.</li>
+<li><strong>Mechanism change:</strong> a change to <em>how</em> the test
+reaches the product, such as a locator, a navigation step, test-data
+setup, or waiting for a real readiness signal.</li>
+<li><strong>Oracle change:</strong> a change to <em>what the product
+must do</em>, such as an expected status code, an expected value, a time
+limit that comes from a requirement, or a skip.</li>
+<li><strong>Claim ledger:</strong> a table that splits an agent report
+into individual claims. Each claim records what kind of evidence backs
+it.</li>
+</ul>
+<p>The working rule for today: <strong>an agent may propose mechanism
+changes. Oracle changes are product decisions, and the agent's repair
+loop must not make them on its own.</strong></p>
+<hr />
+<h3 id="the-scenario-hypothetical">The scenario (hypothetical)</h3>
+<p>This is an invented B2B SaaS product: a project-management workspace
+with a <strong>workspace data export</strong> feature. Admins use it for
+offboarding, audits, and data-portability requests. The API, rules and
+numbers below are made up for teaching.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Rule agreed in refinement</th>
+<th>Oracle source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>R1</td>
+<td>Only workspace Owners and Admins can request exports. A workspace
+<em>Member</em> gets <code>403</code>. A non-member gets
+<code>404</code>.</td>
+<td>Refinement notes + security review</td>
+</tr>
+<tr>
+<td>R2</td>
+<td>Only one active export per workspace. Retrying with the same
+<code>Idempotency-Key</code> returns the same job. A <em>different</em>
+key while a job is active returns <code>409</code>.</td>
+<td>API contract</td>
+</tr>
+<tr>
+<td>R3</td>
+<td>Job states: <code>queued → running → ready | failed</code>. For
+workspaces under 10k items, target time to <code>ready</code> is 15 min
+(an internal objective, not a customer SLA).</td>
+<td>Product decision</td>
+</tr>
+<tr>
+<td>R4</td>
+<td><code>GET /exports/{id}/download</code> returns a fresh signed URL
+valid for 10 minutes and writes an audit record of <em>which app
+user</em> asked for it.</td>
+<td>Contract + audit requirement</td>
+</tr>
+<tr>
+<td>R5</td>
+<td>The export includes archived projects and excludes trashed
+projects.</td>
+<td>Product rule, with examples</td>
+</tr>
+<tr>
+<td>R6</td>
+<td>A demoted Admin can't get <em>new</em> links. Links already issued
+stay valid until they expire (accepted risk, signed off by PO).</td>
+<td>Risk decision</td>
+</tr>
+</tbody>
+</table>
+<p>The test environment runs the real staging API. File storage is a
+<strong>local S3-compatible emulator</strong>, not the deployed cloud
+bucket. That detail matters below.</p>
+<hr />
+<h3 id="step-1-turn-the-report-into-a-claim-ledger">Step 1: Turn the
+report into a claim ledger</h3>
+<p>Bach makes a point in <a
+href="https://www.satisfice.com/blog/archives/488216"><em>Software
+Engineers Are Becoming More Like Lawyers</em></a> that applies here.
+More of an engineer's job is becoming expert-witness work: reading large
+volumes of agent-produced material skeptically, running experiments,
+writing findings, and choosing which agent decisions to argue with. A
+claim ledger lets you do that reading systematically.</p>
+<p>Give each claim one evidence status:</p>
+<ul>
+<li><strong>Executed + observed:</strong> a check ran, and an artifact
+shows the product behavior (a trace, a response body, a DB row).</li>
+<li><strong>Executed, oracle changed:</strong> it ran green, but only
+after its expectation was edited.</li>
+<li><strong>Inferred:</strong> the agent concluded something from
+indirect data.</li>
+<li><strong>Environment-limited:</strong> observed, but only in a mock
+or emulator that differs from production.</li>
+<li><strong>Not run:</strong> skipped, <code>fixme</code>, or only
+proposed.</li>
+</ul>
+<p>Worked ledger (hypothetical run):</p>
+<table>
+<thead>
+<tr>
+<th>Claim in report</th>
+<th>What the evidence shows</th>
+<th>Status</th>
+<th>Gap / next action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>"Admin can request export"</td>
+<td>API trace: <code>POST</code> → <code>202</code>, job id returned. UI
+trace shows button and toast.</td>
+<td>Executed + observed</td>
+<td>None</td>
+</tr>
+<tr>
+<td>"Member is blocked"</td>
+<td>Test passes, but the healer changed expected <code>403</code> →
+<code>404</code></td>
+<td><strong>Executed, oracle changed</strong></td>
+<td>Reject repair. Raise as a contract question (Step 2B).</td>
+</tr>
+<tr>
+<td>"Export completes"</td>
+<td>UI test passes after the wait was raised from 60 s to 15 min. Job
+took 4 min 12 s.</td>
+<td><strong>Executed, oracle changed</strong></td>
+<td>Diagnose the slowdown (Step 3)</td>
+</tr>
+<tr>
+<td>"Duplicate requests are safe"</td>
+<td>Same-key retry checked. Different-key <code>409</code>
+<strong>not</strong> checked.</td>
+<td>Partially executed</td>
+<td>Add the missing check</td>
+</tr>
+<tr>
+<td>"Trashed projects excluded"</td>
+<td><code>test.fixme</code>, never ran</td>
+<td><strong>Not run</strong></td>
+<td>Bug report plus a visible known failure (Step 2D)</td>
+</tr>
+<tr>
+<td>"Links expire after 10 minutes"</td>
+<td>Agent asserted <code>expiresAt == issuedAt + 600s</code> in the
+response</td>
+<td><strong>Inferred</strong></td>
+<td>A field says what the server <em>intends</em>, not what storage
+<em>enforces</em> (Step 4)</td>
+</tr>
+<tr>
+<td>"Download works"</td>
+<td>File downloaded from the <strong>emulator</strong></td>
+<td>Environment-limited</td>
+<td>Needs one deployed-cloud check</td>
+</tr>
+<tr>
+<td>"Audit record written"</td>
+<td>Not mentioned</td>
+<td><strong>Not run</strong></td>
+<td>R4 has no evidence at all</td>
+</tr>
+</tbody>
+</table>
+<p>The report said "14/14 passing." The ledger shows six of the eight
+claims need follow-up, and one requirement (the audit record in R4) was
+never tested. You haven't proved anything is broken yet. You've shown
+what the run actually established.</p>
+<hr />
+<h3 id="step-2-review-each-repair-mechanism-or-oracle">Step 2: Review
+each repair. Mechanism or oracle?</h3>
+<p>The code below is illustrative and was not executed.</p>
+<p><strong>2A. Locator update: accept, after one check.</strong></p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode diff"><code class="sourceCode diff"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="st">- await page.getByRole(&#39;button&#39;, { name: &#39;Export data&#39; }).click();</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="va">+ await page.getByRole(&#39;button&#39;, { name: &#39;Request export&#39; }).click();</span></span></code></pre></div>
+<p>This is a mechanism change, but confirm the copy change was
+intentional: look at the design ticket or the UI PR. If nobody asked for
+new wording, a renamed button is a finding (possibly an untranslated or
+wrong string), not something to repair.</p>
+<p><strong>2B. <code>403</code> → <code>404</code> for a Member: reject
+as a repair and escalate as a decision.</strong></p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode diff"><code class="sourceCode diff"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="st">- expect(res.status()).toBe(403);</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="va">+ expect(res.status()).toBe(404);</span></span></code></pre></div>
+<p>A developer may argue that <code>404</code> is more secure, and they
+have a point. <a
+href="https://httpwg.org/specs/rfc9110.html#status.403">RFC 9110
+§15.5.4</a> allows a server that wants to hide the existence of a
+forbidden resource to respond <code>404</code> instead of
+<code>403</code>. But the spec permitting both doesn't mean the team
+agreed on both. R1 deliberately separates the two cases: a Member
+already knows the workspace exists, and the UI uses <code>403</code> to
+show "Ask an admin to export." With <code>404</code>, a confused user
+sees "Workspace not found" and probably files a support ticket.</p>
+<p>How to handle the disagreement without turning it into a contest:</p>
+<blockquote>
+<p>"The run shows Members now get 404 where R1 says 403. RFC 9110 allows
+either, so this is a choice, not a spec violation. The UI message
+depends on it. Was this change intended? If yes, let's update R1 and the
+UI copy together. If not, it's a regression. Either way I'd like the
+test to keep asserting R1 until we decide."</p>
+</blockquote>
+<p>That message gives the observation and the rule, concedes what is
+valid in the other view, names who is affected, and offers two clear
+paths. It does not let the healer settle the question.</p>
+<p><strong>2C. Wait raised from 60 s to 15 min: reject.</strong></p>
+<p>The UI test uses a seeded 50-item workspace. Export used to be
+<code>ready</code> in about 20 seconds and took 4 minutes overnight.
+Raising the timeout to the 15-minute objective in R3 looks reasonable,
+but it throws away the most important observation in the run. A wait
+change counts as a mechanism change only when the test now waits for the
+<em>right signal</em>, for example polling job status instead of
+sleeping. It counts as an oracle change when it widens the window in
+which the product is allowed to succeed.</p>
+<p><strong>2D. Skip with "functionality appears broken": keep the
+finding, refuse the silence.</strong></p>
+<p>The healer did what its docs describe. But a skipped test in a green
+CI run is invisible. The <a
+href="https://playwright.dev/docs/test-annotations">Playwright
+annotations docs</a> offer a better option: <code>test.fail()</code>
+<em>runs</em> the test and expects it to fail, and Playwright reports a
+problem if it unexpectedly passes. When the bug is fixed, the suite
+tells you.</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode ts"><code class="sourceCode typescript"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// Hypothetical — not executed</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="fu">test</span>(<span class="st">&#39;export excludes trashed projects (R5)&#39;</span><span class="op">,</span> <span class="kw">async</span> ({ request }) <span class="kw">=&gt;</span> {</span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>  test<span class="op">.</span><span class="fu">fail</span>(<span class="kw">true</span><span class="op">,</span> <span class="st">&#39;BUG-412: trashed project &quot;Q3 Offsite&quot; appears in export&#39;</span>)<span class="op">;</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>  <span class="co">// ...seed one active, one archived, one trashed project; export; assert contents</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>})<span class="op">;</span></span></code></pre></div>
+<p>Then write the bug report yourself: seed data, export manifest
+excerpt, rule R5, and the trace. Agent-drafted bug reports are fine as a
+starting point, but you own what the report claims.</p>
+<hr />
+<h3 id="step-3-diagnose-the-slow-export-before-anyone-fixes-it">Step 3:
+Diagnose the slow export before anyone "fixes" it</h3>
+<p>Separate the observation from the hypotheses:</p>
+<ul>
+<li><strong>Observation (from the trace and job API):</strong>
+<code>queued_at 02:10:03</code>, <code>started_at 02:13:58</code>,
+<code>finished_at 02:14:15</code>.</li>
+<li>That puts <strong>3 m 55 s in the queue and 17 s running.</strong>
+Processing isn't slow. The job waited.</li>
+</ul>
+<p>Alternative explanations to rule in or out:</p>
+<ol type="1">
+<li>Another team's load test shared the staging export queue overnight.
+Check queue depth and the other team's schedule.</li>
+<li>Worker count was reduced in a recent infrastructure change. Check
+the deployment diff.</li>
+<li>A real regression: jobs are being held, for example by a new
+per-tenant concurrency limit.</li>
+<li>The test's own earlier export got stuck as "active" and blocked the
+worker. Look at the cleanup logs.</li>
+</ol>
+<p>Each explanation calls for a different action: an environment fix, a
+config question, a bug, or a test-data cleanup bug. None of them calls
+for a longer timeout. Record the duration as a finding, and suggest the
+API test assert queue time and run time <strong>separately</strong>,
+because they have different owners.</p>
+<hr />
+<h3 id="step-4-upgrade-the-inferred-claims-into-evidence">Step 4:
+Upgrade the "inferred" claims into evidence</h3>
+<p><strong>Link expiry.</strong> The agent read <code>expiresAt</code>
+from the response. That tells you what the server <em>requested</em>
+when it signed the URL. It doesn't tell you what storage enforces. The
+<a
+href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html">AWS
+S3 presigned URL documentation</a> adds three facts that turn into test
+ideas:</p>
+<ul>
+<li>A presigned URL expires at its configured time <strong>or when the
+signing credentials expire, whichever is first</strong>. If the service
+signs with short-lived role credentials, a "10-minute" link can die
+early. Test idea: request a link near the end of the service's
+credential session.</li>
+<li>Presigned URLs are <strong>bearer tokens</strong>: anyone holding
+the link can use it until it expires. This is why R6 needed an explicit
+risk sign-off. Test idea: confirm the link isn't logged, emailed, or put
+in a referrer-leaking page.</li>
+<li>S3 logs identify the <strong>signer</strong>, not the application
+user, and server access logs are best-effort, so a missing log record
+doesn't prove a request didn't happen. R4's audit record therefore has
+to come from the <em>application</em>. Test idea: request a link as
+Admin A, then verify the app's audit record names Admin A, not the
+service role.</li>
+</ul>
+<p><strong>Design tradeoff for the expiry check:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>What it proves</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Assert the <code>expiresAt</code> field</td>
+<td>The server's intent</td>
+<td>Cheap, every run</td>
+</tr>
+<tr>
+<td>Short TTL (e.g. 30 s) via a test-env config seam, then call the URL
+after expiry</td>
+<td>Enforcement logic, on the <strong>emulator</strong></td>
+<td>Fast. Emulator behavior can differ from the cloud.</td>
+</tr>
+<tr>
+<td>One nightly check against a <strong>deployed</strong> bucket with
+real TTL</td>
+<td>Real enforcement, including the credential-lifetime effect</td>
+<td>10+ minutes; needs a scoped test bucket</td>
+</tr>
+</tbody>
+</table>
+<p>Use all three, and label the middle one <em>environment-limited</em>
+in reports. For the deployed check, set the scope explicitly: a
+dedicated test bucket, a role allowed to sign only for that prefix, a
+lifecycle rule that deletes objects after one day, and a teardown step
+that removes the test export job.</p>
+<hr />
+<h3 id="step-5-make-ci-enforce-what-you-just-did-by-hand">Step 5: Make
+CI enforce what you just did by hand</h3>
+<p>A review you only do when you remember to is a habit, not a control.
+As an SDET or test-architect task, propose two lightweight guards:</p>
+<ol type="1">
+<li><strong>Oracle-diff flag.</strong> A CI step that labels any PR
+touching <code>expect(</code>, status-code literals,
+<code>test.skip</code>, <code>test.fixme</code>, <code>test.fail</code>,
+<code>timeout</code>, or files under <code>specs/</code> as
+<code>oracle-change</code>. That label requires review from a QA owner,
+plus the PO for rule changes.</li>
+<li><strong>Evidence attached to the claim.</strong> Configure trace
+capture (e.g. <code>trace: 'on-first-retry'</code>) so every failure and
+repair comes with a <a
+href="https://playwright.dev/docs/trace-viewer">Playwright trace</a>
+containing DOM snapshots, network bodies and console logs. Require the
+repair PR to link the trace for both the failing run and the passing
+run.</li>
+</ol>
+<p>Tradeoff: flagging every timeout edit will be noisy at first. Tune it
+by path, for example strict for <code>tests/api/</code> and
+<code>tests/journeys/</code>, looser for helper utilities, rather than
+dropping it.</p>
+<hr />
+<h3 id="reusable-prompts">Reusable prompts</h3>
+<p><strong>Repair-agent constraint (put it in the healer or coding
+agent's instructions):</strong></p>
+<pre class="text"><code>You may change locators, navigation steps, waits that switch to a real readiness
+signal, and test-data setup. You must NOT change expected status codes, expected
+values, time bounds derived from requirements, or add skip/fixme/fail.
+If a test fails because the product behavior differs from the expectation,
+stop and write: (1) the expectation and its rule ID, (2) the observed behavior,
+(3) the trace path, (4) whether this looks like a product bug, an environment
+problem, or a changed requirement — with your confidence and what would
+confirm it. Do not edit the test in that case.</code></pre>
+<p><strong>Evidence-auditor prompt (a second pass, ideally from a
+separate session):</strong></p>
+<pre class="text"><code>Here is a test-run report, the diff of all test changes since the last
+reviewed commit, and the rule table. For each claim in the report, classify it
+as: executed+observed, executed-with-changed-oracle, inferred,
+environment-limited (name the mock/emulator), or not-run. Cite the artifact
+for each. List every rule ID with no executed evidence. Do not judge whether
+the product is correct; only judge what the evidence supports.</code></pre>
+<p>The second prompt doesn't make the auditor the decision-maker. It
+produces a draft ledger quickly, and you still check every row against
+the artifacts.</p>
+<hr />
+<h3 id="why-the-person-stays-responsible">Why the person stays
+responsible</h3>
+<p>Bach's <a
+href="https://www.satisfice.com/blog/archives/488082"><em>Responsibility
+is the Human Moat</em></a> argues that an AI agent is always a tool
+operated by a person, and the operator answers for its behavior. That
+includes having the authority and skill to reject its work. The same
+piece lists hazards that show up in this scenario: <strong>automation
+bias</strong> (trusting "14/14" because a machine said so),
+<strong>cognitive surrender</strong> (letting the healer decide whether
+403 or 404 is correct), and the <strong>moral crumple zone</strong> (the
+tester who gets blamed for a skip nobody reviewed).</p>
+<p>The claim ledger and the oracle-diff gate are how you put that
+principle into practice. They make it visible who agreed to what.</p>
+<hr />
+<h3
+id="communicating-the-result-example-message-to-dev--po">Communicating
+the result (example message to dev + PO)</h3>
+<blockquote>
+<p><strong>Export feature: overnight agent run, reviewed.</strong>
+Confirmed with traces: admin request, idempotent retry, UI journey.
+<strong>Needs a decision:</strong> Members now get 404 instead of 403
+(R1). RFC allows either, but our UI copy depends on it. Intended?
+<strong>Bug:</strong> trashed projects appear in exports (BUG-412, R5).
+The test now runs as a known failure instead of being skipped.
+<strong>Investigating:</strong> export queue wait went from about 0 s to
+3 m 55 s. Run time is unchanged. Likely environmental, not confirmed.
+<strong>Not yet evidenced:</strong> link expiry enforcement (only the
+field was checked), audit record (R4, no check). I've rejected 2 of 3
+agent repairs because they changed expectations. Details in the
+ledger.</p>
+</blockquote>
+<p>It's short, sorted by what each reader needs to act on, and clear
+about what is confirmed, suspected, and unknown.</p>
+<hr />
+<h3 id="career-connection">Career connection</h3>
+<ul>
+<li><strong>QA:</strong> the claim ledger is bug advocacy applied to
+<em>your own tooling's</em> claims.</li>
+<li><strong>SDET / test architect:</strong> repair constraints, the
+oracle-diff gate, and trace policies are test-architecture decisions
+about who may change what, and what evidence comes with each
+change.</li>
+<li><strong>DevOps / cloud:</strong> the queue-wait diagnosis and the
+presigned-URL credential-lifetime check are operational questions. They
+need you to read job timestamps, deployment diffs, and IAM session
+behavior.</li>
+<li><strong>Product ownership:</strong> the 403/404 question is about
+user experience and support load as much as security. Bringing it to the
+PO as a decision, not a defect, is product work.</li>
+</ul>
+<hr />
+<h3 id="practical-challenge-4560-minutes">Practical challenge (45–60
+minutes)</h3>
+<p>Pick a recent automated run from your team. It can be agent-assisted
+or not; human-written "fixes" drift the same way.</p>
+<ol type="1">
+<li>List every claim the run report or PR description makes. Build a
+claim ledger with the five statuses above.</li>
+<li>Run <code>git log -p</code> over the test directory for the last two
+weeks. Mark every diff that changed an assertion, an expected value, a
+timeout, or added a skip/fixme. Classify each as <em>mechanism</em> or
+<em>oracle</em>.</li>
+<li>For one oracle change, find the rule or decision that justified it.
+If you can't find one, write the two-path message from Step 2B.</li>
+<li>Identify one claim that is <strong>environment-limited</strong>
+(mock, emulator, stubbed third party) and write down what deployed
+evidence would look like and its cost.</li>
+</ol>
+<p><strong>Completion evidence:</strong> a ledger with at least 8
+claims, a list of classified diffs, and one sent or drafted decision
+message. <strong>Checkpoint:</strong> can you name at least one
+requirement that currently has <strong>no executed evidence</strong>
+even though the suite is green? If not, look again at audit, cleanup,
+and expiry behavior. Those are the ones most often missing.</p>
+<p><strong>Team responsibility to practice:</strong> propose the
+oracle-diff label in your next retro or test-strategy sync, with one
+real example from step 2 as the motivation.</p>
+<hr />
+<h3 id="sources">Sources</h3>
+<ul>
+<li>Playwright — <a href="https://playwright.dev/docs/test-agents">Test
+agents (planner, generator, healer)</a></li>
+<li>Playwright — <a
+href="https://playwright.dev/docs/test-annotations">Test annotations:
+skip, fixme, fail, slow</a></li>
+<li>Playwright — <a
+href="https://playwright.dev/docs/trace-viewer">Trace viewer</a></li>
+<li>James Bach / Satisfice — <a
+href="https://www.satisfice.com/blog/archives/488082">Responsibility is
+the Human Moat</a></li>
+<li>James Bach / Satisfice — <a
+href="https://www.satisfice.com/blog/archives/488216">Software Engineers
+Are Becoming More Like Lawyers</a></li>
+<li>IETF — <a
+href="https://httpwg.org/specs/rfc9110.html#status.403">RFC 9110, HTTP
+Semantics, §15.5.4 403 Forbidden</a></li>
+<li>AWS — <a
+href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html">Download
+and upload objects with presigned URLs (Amazon S3 User Guide)</a></li>
+</ul>
+</article>
+  <nav class="article-neighbors" aria-label="More articles"><a href="/qa-blog/posts/qa-thinking-day-63.html" rel="prev"><span>Previous</span>Refinement for a Customer-Submitted Meter Reading: &quot;Use the Customer&#39;s Reading&quot; Contains at Least Six Decisions Nobody Has Made Yet</a><a href="/qa-blog/posts/qa-thinking-day-65.html" rel="next"><span>Next</span>The Publisher Who Shipped and Earned Nothing: Following an SDK Integration Journey From &quot;Test Ads Work&quot; to a First Payout</a></nav>
+  <a class="back-link" href="/qa-blog/">← Back to all writing</a>
+</main>
+  <footer class="site-footer"><div class="content-width"><span>QA Field Notes</span><span>Testing, quality, and the decisions between them.</span></div></footer>
+</body>
+</html>

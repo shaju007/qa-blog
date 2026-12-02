@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Focus: Practical API testing: contracts, business rules, permissions, and persistence Domain: Energy retail (customer accounts and monthly instalment payments) Career thread: SDET and test architecture: turning">
+  <meta name="color-scheme" content="light">
+  <title>Testing a PATCH Endpoint: Every Field Has an Owner, a Rule, and a History | QA Field Notes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/qa-blog/assets/site.css">
+  <script src="/qa-blog/assets/site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/qa-blog/" aria-label="QA Field Notes home"><span class="brand-mark" aria-hidden="true">Q<span>A</span></span><span>QA Field Notes</span></a>
+      <nav aria-label="Main navigation"><a href="/qa-blog/#thinking">Learning blog</a><a href="/qa-blog/#interview">Interview Q&A</a></nav>
+    </div>
+  </header>
+<main class="article-width">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/qa-blog/">All writing</a><span aria-hidden="true">/</span><span>Learning blog</span><span aria-hidden="true">/</span><span>Day 61</span></nav>
+  <article class="article-body"><h1 id="qa-thinking--day-61">QA Thinking — Day 61</h1>
+<h2
+id="testing-a-patch-endpoint-every-field-has-an-owner-a-rule-and-a-history">Testing
+a PATCH Endpoint: Every Field Has an Owner, a Rule, and a History</h2>
+<p><strong>Focus:</strong> Practical API testing: contracts, business
+rules, permissions, and persistence <strong>Domain:</strong> Energy
+retail (customer accounts and monthly instalment payments)
+<strong>Career thread:</strong> SDET and test architecture: turning one
+analysis artifact into a test suite that stays maintainable</p>
+<hr />
+<h3 id="why-todays-lesson-exists">Why today's lesson exists</h3>
+<p>Day 47 tested an API that made a single business change. Day 6 showed
+that hiding a button is not security. Today's problem is narrower and
+more common: <strong>a partial-update endpoint where different fields
+have different owners.</strong></p>
+<p><code>PATCH</code> endpoints are easy to under-test. The happy path
+takes one request: send <code>{"monthlyInstalment": "95.00"}</code>, get
+<code>200</code>, done. But one URL can hide several separate
+problems:</p>
+<ul>
+<li><strong>Fields with different owners.</strong> Some are owned by the
+customer, some by support staff, some by billing jobs. Some are computed
+and should never be written at all.</li>
+<li><strong>A merge format where <code>null</code> means something
+specific.</strong> It is not "no change".</li>
+<li><strong>Two people editing the same record at the same
+time.</strong> One of them silently undoes the other.</li>
+<li><strong>A write that touches more than one row.</strong> It should
+leave an audit record, a regenerated payment schedule, and probably a
+notification.</li>
+</ul>
+<p>The goal is a test design that treats the endpoint as <strong>a set
+of fields, each with an owner, a rule, a lifecycle, and side
+effects</strong>, not as one URL with one response code.</p>
+<hr />
+<h3 id="prerequisites-and-terms">Prerequisites and terms</h3>
+<p>You should already be comfortable sending HTTP requests from a client
+(curl, Postman, or a test framework) and reading status codes. New
+terms:</p>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Meaning in this lesson</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Monthly instalment</strong> (also "budget billing" or
+"advance payment")</td>
+<td>A fixed amount the customer pays each month toward an estimated
+annual energy bill. A later reconciliation bill settles the difference
+between instalments paid and energy actually used.</td>
+</tr>
+<tr>
+<td><strong>Recommended instalment</strong></td>
+<td>A value the supplier computes from forecast consumption and price.
+It is read-only to the customer.</td>
+</tr>
+<tr>
+<td><strong>Dunning block</strong></td>
+<td>A flag that pauses payment reminders and collection, for example
+while a complaint is open. It is a support/finance decision.</td>
+</tr>
+<tr>
+<td><strong>JSON Merge Patch</strong></td>
+<td>A patch format (<code>application/merge-patch+json</code>, <a
+href="https://www.rfc-editor.org/rfc/rfc7396">RFC 7396</a>). The patch
+document looks like the target. Members present are replaced, and
+<strong>a member set to <code>null</code> is removed</strong>.</td>
+</tr>
+<tr>
+<td><strong>ETag / <code>If-Match</code></strong></td>
+<td>A version tag for a resource. The client sends
+<code>If-Match: "&lt;etag&gt;"</code> so the server only applies the
+write if the resource has not changed since the client last read it (<a
+href="https://www.rfc-editor.org/rfc/rfc9110.html#name-if-match">RFC
+9110 §13.1.1</a>).</td>
+</tr>
+<tr>
+<td><strong>BOPLA</strong></td>
+<td><em>Broken Object Property Level Authorization</em>, <a
+href="https://api-security.owasp.org/editions/2023/en/0xa3-broken-object-property-level-authorization">OWASP
+API3:2023</a>. The user may access the object but reads or writes
+properties they shouldn't. This category merged the older "excessive
+data exposure" and "mass assignment" categories.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h3 id="the-scenario-hypothetical">The scenario (hypothetical)</h3>
+<p>A fictional energy supplier exposes this endpoint to its customer app
+and its support-agent tool:</p>
+<pre class="http"><code>PATCH /v1/supply-accounts/{accountId}
+Content-Type: application/merge-patch+json
+If-Match: &quot;v17&quot;
+Authorization: Bearer &lt;token&gt;
+
+{ &quot;monthlyInstalment&quot;: &quot;95.00&quot;, &quot;instalmentEffectiveFrom&quot;: &quot;2027-01-01&quot; }</code></pre>
+<p>The story in the backlog says: <em>"As a customer, I can change my
+monthly instalment in the app so that my payments match my expected
+usage."</em></p>
+<p>That sentence leaves out most of what you need to test. Before
+writing any checks, take an idea from James Bach's <a
+href="https://www.satisfice.com/download/heuristic-test-strategy-model">Heuristic
+Test Strategy Model</a>: <strong>analyse the product's elements, not
+just the feature description.</strong> The HTSM's Product Factors
+include <em>Data</em>, with guidewords like <strong>persistent
+data</strong> and <strong>lifecycle</strong> (how a piece of data is
+created, modified, and deleted over time). They also include
+<em>Time</em>, with guidewords like <strong>concurrency</strong>. Read
+the story through those three guidewords and the hidden questions
+appear:</p>
+<ul>
+<li><strong>Persistent:</strong> where does a changed instalment end up?
+The account row, the payment schedule, the collection service, the next
+bill, the audit log?</li>
+<li><strong>Lifecycle:</strong> who created
+<code>recommendedInstalment</code>, who may change
+<code>dunningBlock</code>, what happens to <code>billingEmail</code>
+when it is removed?</li>
+<li><strong>Concurrency:</strong> what if a support agent changes the
+account during a phone call while the customer edits it in the app?</li>
+</ul>
+<p>The HTSM does not give you test cases. It gives you prompts for
+questions you would otherwise skip. The way to apply it at work is to
+bring those questions into refinement as a concrete table, not as a list
+of worries.</p>
+<hr />
+<h3 id="the-core-artifact-a-field-ownership-matrix">The core artifact: a
+field-ownership matrix</h3>
+<p>This is the most useful thing you can bring to refinement for any
+<code>PATCH</code> or <code>PUT</code> endpoint. Every value below is
+<strong>hypothetical</strong>. In a real team, product and development
+fill in the cells, and you bring the empty table plus your
+questions.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Account holder</th>
+<th>Authorized viewer</th>
+<th>Support agent</th>
+<th>System only</th>
+<th>Business rule</th>
+<th>Persists to / side effects</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>monthlyInstalment</code></td>
+<td>write</td>
+<td>read</td>
+<td>write</td>
+<td>—</td>
+<td>≥ 70% and ≤ 300% of <code>recommendedInstalment</code>; 2 decimals;
+EUR only</td>
+<td>account, payment schedule, audit, confirmation email</td>
+</tr>
+<tr>
+<td><code>instalmentEffectiveFrom</code></td>
+<td>write</td>
+<td>read</td>
+<td>write</td>
+<td>—</td>
+<td>1st of a month; change received by the 25th (Europe/Berlin) affects
+next month, later goes to the month after</td>
+<td>payment schedule</td>
+</tr>
+<tr>
+<td><code>billingEmail</code></td>
+<td>write</td>
+<td>read</td>
+<td>write</td>
+<td>—</td>
+<td>valid address; <strong>cannot be removed</strong> (needed for legal
+notices)</td>
+<td>account, audit, verification email to the new address</td>
+</tr>
+<tr>
+<td><code>recommendedInstalment</code></td>
+<td>read</td>
+<td>read</td>
+<td>read</td>
+<td>write (forecast job)</td>
+<td>computed</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>dunningBlock</code></td>
+<td><strong>not visible</strong></td>
+<td>not visible</td>
+<td>write, reason code required</td>
+<td>—</td>
+<td>must carry <code>reasonCode</code></td>
+<td>collection service, audit</td>
+</tr>
+<tr>
+<td><code>internalRiskBand</code></td>
+<td>not visible</td>
+<td>not visible</td>
+<td>read</td>
+<td>write</td>
+<td>—</td>
+<td>must <strong>never</strong> appear in customer responses</td>
+</tr>
+</tbody>
+</table>
+<p>Two things happen when you bring this to refinement:</p>
+<ol type="1">
+<li><strong>Empty or disputed cells become decisions.</strong> Can an
+authorized viewer (say, a flatmate added to the account) change the
+billing email? If nobody knows, that is a product decision, and you have
+found it before the code exists.</li>
+<li><strong>The matrix becomes the test design.</strong> Each row × role
+becomes a parameterized check. This is where the SDET thread comes in,
+below.</li>
+</ol>
+<hr />
+<h3 id="questions-to-settle-in-refinement">Questions to settle in
+refinement</h3>
+<p>These are the questions that change the test design. Ask them before
+the build, and leave with written answers:</p>
+<ol type="1">
+<li><strong>A forbidden field mixed with allowed ones.</strong> A
+customer sends
+<code>{"monthlyInstalment": "95.00", "dunningBlock": true}</code>. Do we
+<strong>reject the whole request</strong> (my recommendation: atomic,
+explicit, easy to test) or <strong>apply the allowed field and ignore
+the other</strong>? Ignoring is friendlier to old clients, but it hides
+attacks and client bugs. Either answer is testable. <em>"Undecided"</em>
+is not.</li>
+<li><strong>Unknown fields.</strong>
+<code>{"monthlyInstalmnt": "95.00"}</code> (typo). Silently ignoring it
+means the customer sees <code>200</code> and nothing changed. Should
+that be a <code>400</code>/<code>422</code> that names the field?</li>
+<li><strong><code>null</code> semantics.</strong> Under Merge Patch,
+<code>{"billingEmail": null}</code> means <em>remove the email</em>. If
+the rule says it cannot be removed, which error comes back, and is
+anything else in the patch applied?</li>
+<li><strong>Concurrency policy.</strong> Is <code>If-Match</code>
+<strong>required</strong>? A server can refuse unconditional writes with
+<code>428 Precondition Required</code> (<a
+href="https://www.rfc-editor.org/rfc/rfc6585#section-3">RFC 6585</a>).
+If it is optional, which clients will skip it?</li>
+<li><strong>Another customer's account ID.</strong> <code>403</code> or
+<code>404</code>? Many teams pick <code>404</code> so they don't confirm
+the account exists. Agree on it so the check isn't guessing.</li>
+<li><strong>What "done" means for persistence.</strong> Is the change
+done when the account row is updated, or when the payment schedule and
+collection service reflect it? If the second part is asynchronous, what
+is the expected delay, and where can a tester observe it?</li>
+</ol>
+<hr />
+<h3 id="worked-test-design">Worked test design</h3>
+<p>Here is how the matrix turns into checks. Group them by the risk they
+address, not by HTTP method.</p>
+<h4 id="1-contract-the-request-and-response-shape">1. Contract: the
+request and response shape</h4>
+<ul>
+<li><code>Content-Type: application/json</code> instead of
+<code>application/merge-patch+json</code>. Is it rejected with
+<code>415</code>, or quietly treated as the same thing? Either way, it
+should be <strong>documented</strong>.</li>
+<li>The response body follows the role-specific schema. A customer
+response <strong>must not contain</strong> <code>internalRiskBand</code>
+or <code>dunningBlock</code>. This is the "excessive data exposure" half
+of BOPLA, and OWASP's prevention advice applies directly: <a
+href="https://api-security.owasp.org/editions/2023/en/0xa3-broken-object-property-level-authorization">validate
+responses against a schema that defines what each endpoint may
+return</a>. Test it with a <strong>strict</strong> schema
+(<code>additionalProperties: false</code> for the customer view). A
+permissive schema passes even when internal fields leak.</li>
+<li>The response carries a new <code>ETag</code>, different from the one
+in the request.</li>
+</ul>
+<h4 id="2-business-rules-boundaries-with-real-numbers">2. Business
+rules: boundaries with real numbers</h4>
+<p>Assume a hypothetical <code>recommendedInstalment</code> of
+<strong>120.00 EUR</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Expected</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"84.00"</code></td>
+<td>accepted</td>
+<td>exactly 70%</td>
+</tr>
+<tr>
+<td><code>"83.99"</code></td>
+<td><code>422</code>, rule-specific error code</td>
+<td>just under the minimum</td>
+</tr>
+<tr>
+<td><code>"360.00"</code></td>
+<td>accepted</td>
+<td>exactly 300%</td>
+</tr>
+<tr>
+<td><code>"360.01"</code></td>
+<td><code>422</code></td>
+<td>just over the maximum</td>
+</tr>
+<tr>
+<td><code>"95.005"</code></td>
+<td><code>422</code> (or a documented rounding rule)</td>
+<td>three decimals: is it rounded or rejected?</td>
+</tr>
+<tr>
+<td><code>95</code> (number, not string)</td>
+<td>per the contract</td>
+<td>type drift between clients</td>
+</tr>
+<tr>
+<td><code>"-10.00"</code>, <code>"0.00"</code></td>
+<td><code>422</code></td>
+<td>nonsense values</td>
+</tr>
+</tbody>
+</table>
+<p>Then the <strong>dependency</strong> the boundaries hide: the limits
+depend on <code>recommendedInstalment</code>, which the forecast job
+recalculates. So test this: the customer reads the account (recommended
+= 120.00), the job recalculates to 100.00, and then the customer submits
+84.00, now below 70% of the new value. <strong>Which recommendation does
+the server validate against?</strong> That is a real business question,
+and a concurrency question too.</p>
+<p>For <code>instalmentEffectiveFrom</code>, test the cutoff at
+<strong>24th 23:59</strong> and <strong>25th 00:00
+Europe/Berlin</strong>, sent from a client in a different time zone. Day
+29 covered why the zone matters.</p>
+<h4 id="3-permissions-object-level-then-property-level">3. Permissions:
+object level, then property level</h4>
+<p><strong>Object level (BOLA):</strong> customer A's token on customer
+B's <code>accountId</code> gets <code>404</code> (or whatever was
+agreed). Check that B's record <strong>has not changed</strong>
+afterwards. Don't stop at the status code.</p>
+<p><strong>Property level (BOPLA / mass assignment):</strong> for each
+role, send every field that role is <em>not</em> allowed to write, alone
+and <strong>mixed with an allowed field</strong>. OWASP's <a
+href="https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/07-Input_Validation_Testing/20-Testing_for_Mass_Assignment">Web
+Security Testing Guide on mass assignment</a> describes the same
+technique: find property names from responses, docs, and other
+endpoints, then try writing them. The mixed case is where real bugs
+live:</p>
+<blockquote>
+<p>A customer sends
+<code>{"monthlyInstalment": "95.00", "dunningBlock": true}</code>. The
+response is <code>403</code>. But the instalment <strong>is</strong>
+95.00 on the next <code>GET</code>.</p>
+</blockquote>
+<p>The server checked permissions <em>after</em> applying part of the
+patch. A status-code-only check passes here. Only a read-back catches
+it.</p>
+<p>Also test:</p>
+<ul>
+<li><strong>Computed fields:</strong> a customer writes
+<code>recommendedInstalment: "60.00"</code>. If accepted, it lowers
+their own minimum, so the customer can now set an instalment below the
+real rule.</li>
+<li><strong>Role downgrade:</strong> an authorized viewer who was an
+account holder yesterday, with a token issued before the change. Does
+the API check the role at request time or trust what the token
+claims?</li>
+<li><strong>Agent writes:</strong> allowed, but the audit record must
+show the <strong>agent's identity and channel</strong>, not the
+customer's.</li>
+</ul>
+<h4 id="4-persistence-prove-where-the-change-went">4. Persistence: prove
+where the change went</h4>
+<p>A <code>200</code> tells you the request was handled. It doesn't tell
+you the change persisted. For a successful instalment change, check:</p>
+<ol type="1">
+<li><code>GET</code> returns the new value and a new <code>ETag</code>.
+Check through <strong>every read path</strong>: the customer-facing
+summary may be served from a cache or read model that refreshes
+later.</li>
+<li><strong>Exactly one</strong> audit record exists, with the old
+value, new value, actor, channel, and timestamp.</li>
+<li>The payment schedule shows the new amount from the right month,
+<strong>and the month before it still shows the old amount</strong>. A
+schedule that rewrites past or already-submitted debits is a money
+bug.</li>
+<li>Exactly one confirmation is sent. Replaying the request should not
+send a second email or write a second audit record.</li>
+<li>If the collection service is asynchronous, the change reaches it
+within the agreed time. Where possible, test what happens when that
+service is <strong>unavailable</strong> at write time: does the change
+sit in a durable outbox, or is it lost while the API already said
+<code>200</code>?</li>
+</ol>
+<h4 id="5-concurrency-the-lost-update">5. Concurrency: the lost
+update</h4>
+<p>This is the check most <code>PATCH</code> suites skip, and it is
+where <code>If-Match</code> matters. Per <a
+href="https://www.rfc-editor.org/rfc/rfc9110.html#name-if-match">RFC
+9110 §13.1.1</a>, <code>If-Match</code> exists to prevent accidental
+overwrites when several clients act on the same resource. If the
+condition fails, the server must not perform the method, and it can
+respond <code>412 Precondition Failed</code>.</p>
+<p>Scenario:</p>
+<pre><code>t0  Customer app   GET  → ETag &quot;v17&quot;, instalment 120.00
+t1  Support agent  GET  → ETag &quot;v17&quot;
+t2  Support agent  PATCH If-Match &quot;v17&quot; {&quot;monthlyInstalment&quot;: &quot;150.00&quot;}  → 200, ETag &quot;v18&quot;
+t3  Customer app   PATCH If-Match &quot;v17&quot; {&quot;monthlyInstalment&quot;: &quot;95.00&quot;}   → expected 412</code></pre>
+<p>Expected: the customer gets <code>412</code>, the value stays at
+150.00, and the app shows a "this account changed, please review"
+message instead of a generic error.</p>
+<p>Details to check:</p>
+<ul>
+<li><strong>Without <code>If-Match</code> at all</strong>, what happens?
+If unconditional writes are accepted, the protection only works for
+clients that choose to use it.</li>
+<li><strong>Weak ETags.</strong> RFC 9110 requires <em>strong</em>
+comparison for <code>If-Match</code>, so a weak tag
+(<code>W/"v17"</code>) never matches. If a proxy or compression layer
+turns strong ETags into weak ones, every conditional write fails. That
+shows up in a deployed environment, not on a developer's laptop.</li>
+<li><strong>The RFC's 2xx exception.</strong> The same section lets a
+server return a success code when the requested change <em>appears to
+have already been applied</em>. So test lost-update protection with
+<strong>different</strong> payloads. A retried identical request may
+legitimately succeed.</li>
+<li><strong>Different fields edited at the same time.</strong> The agent
+changes <code>dunningBlock</code> and the customer changes
+<code>billingEmail</code>. Merge Patch could combine both safely, but a
+version-based <code>If-Match</code> still rejects the second write. Is
+that the intended experience? This is a product question, so bring it to
+the PO with the evidence.</li>
+</ul>
+<hr />
+<h3 id="an-example-check-unexecuted-sketch">An example check (unexecuted
+sketch)</h3>
+<p>This is <strong>illustrative and not run against any system</strong>.
+It shows the shape of the most important check: no partial application.
+It assumes hypothetical <code>api</code>, <code>fixtures</code>, and
+<code>audit</code> helpers.</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> pytest</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>FORBIDDEN_FOR_CUSTOMER <span class="op">=</span> {</span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;dunningBlock&quot;</span>: <span class="va">True</span>,</span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;recommendedInstalment&quot;</span>: <span class="st">&quot;60.00&quot;</span>,</span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;internalRiskBand&quot;</span>: <span class="st">&quot;A&quot;</span>,</span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb3-8"><a href="#cb3-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-9"><a href="#cb3-9" aria-hidden="true" tabindex="-1"></a><span class="at">@pytest.mark.parametrize</span>(<span class="st">&quot;field,value&quot;</span>, FORBIDDEN_FOR_CUSTOMER.items())</span>
+<span id="cb3-10"><a href="#cb3-10" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> test_forbidden_field_rejects_whole_patch(api, fixtures, audit, field, value):</span>
+<span id="cb3-11"><a href="#cb3-11" aria-hidden="true" tabindex="-1"></a>    account <span class="op">=</span> fixtures.account(recommended<span class="op">=</span><span class="st">&quot;120.00&quot;</span>, instalment<span class="op">=</span><span class="st">&quot;120.00&quot;</span>)</span>
+<span id="cb3-12"><a href="#cb3-12" aria-hidden="true" tabindex="-1"></a>    before <span class="op">=</span> api.as_holder(account).get_account()</span>
+<span id="cb3-13"><a href="#cb3-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-14"><a href="#cb3-14" aria-hidden="true" tabindex="-1"></a>    resp <span class="op">=</span> api.as_holder(account).patch_account(</span>
+<span id="cb3-15"><a href="#cb3-15" aria-hidden="true" tabindex="-1"></a>        {<span class="st">&quot;monthlyInstalment&quot;</span>: <span class="st">&quot;95.00&quot;</span>, field: value},</span>
+<span id="cb3-16"><a href="#cb3-16" aria-hidden="true" tabindex="-1"></a>        if_match<span class="op">=</span>before.etag,</span>
+<span id="cb3-17"><a href="#cb3-17" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb3-18"><a href="#cb3-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-19"><a href="#cb3-19" aria-hidden="true" tabindex="-1"></a>    <span class="co"># Assert the agreed status, not &quot;any 4xx&quot;: a 422 for a bad amount</span></span>
+<span id="cb3-20"><a href="#cb3-20" aria-hidden="true" tabindex="-1"></a>    <span class="co"># would wrongly pass a lenient check.</span></span>
+<span id="cb3-21"><a href="#cb3-21" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> resp.status_code <span class="op">==</span> <span class="dv">403</span></span>
+<span id="cb3-22"><a href="#cb3-22" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> resp.json()[<span class="st">&quot;code&quot;</span>] <span class="op">==</span> <span class="st">&quot;FIELD_NOT_WRITABLE&quot;</span></span>
+<span id="cb3-23"><a href="#cb3-23" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> resp.json()[<span class="st">&quot;field&quot;</span>] <span class="op">==</span> field</span>
+<span id="cb3-24"><a href="#cb3-24" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-25"><a href="#cb3-25" aria-hidden="true" tabindex="-1"></a>    after <span class="op">=</span> api.as_agent().get_account(account.<span class="bu">id</span>)   <span class="co"># privileged read-back</span></span>
+<span id="cb3-26"><a href="#cb3-26" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> after.monthly_instalment <span class="op">==</span> <span class="st">&quot;120.00&quot;</span>       <span class="co"># nothing applied</span></span>
+<span id="cb3-27"><a href="#cb3-27" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> after.etag <span class="op">==</span> before.etag                  <span class="co"># no version bump</span></span>
+<span id="cb3-28"><a href="#cb3-28" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> <span class="bu">getattr</span>(after, field, <span class="va">None</span>) <span class="op">!=</span> value</span>
+<span id="cb3-29"><a href="#cb3-29" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> audit.records_for(account.<span class="bu">id</span>, since<span class="op">=</span>before.read_at) <span class="op">==</span> []</span></code></pre></div>
+<p>Points to look at when this is reviewed:</p>
+<ul>
+<li>The read-back uses a <strong>privileged</strong> client. Reading
+back as the customer can't see <code>dunningBlock</code>, so the check
+would pass for the wrong reason.</li>
+<li>The status assertion is <strong>exact</strong>. If someone later
+loosens it to <code>assert resp.status_code &gt;= 400</code>, that is a
+change to the oracle and should be reviewed as one.</li>
+<li>The test data comes from a fixture that creates its own account. Add
+cleanup, or an isolated tenant, so parallel runs don't share state.</li>
+</ul>
+<hr />
+<h3 id="the-sdet-and-test-architecture-angle">The SDET and
+test-architecture angle</h3>
+<p>The field-ownership matrix is <strong>data</strong>, not
+documentation. On a team with SDET or test-architecture
+responsibilities:</p>
+<ul>
+<li>Store the matrix as a versioned file next to the API spec (YAML or a
+table in the repo) and <strong>generate</strong> the role × field
+permission checks from it. When product adds a field, the matrix gets a
+new row in the same pull request. The missing row is visible in
+review.</li>
+<li>Add one <strong>contract-level guard</strong>: a check that fails
+when the API's schema has a writable field that has no row in the
+matrix. This turns "someone forgot to decide who owns this field" into a
+CI failure instead of a production bug.</li>
+<li>Keep the expensive checks (concurrency, async persistence,
+collection-service outage) as a small, named set in a slower pipeline
+stage. Run the cheap generated permission checks on every change.</li>
+</ul>
+<p>That is the difference between writing tests and designing a check
+portfolio: one artifact drives the decisions, the checks, and the
+review.</p>
+<hr />
+<h3 id="reporting-it-an-example-bug-report">Reporting it: an example bug
+report</h3>
+<blockquote>
+<p><strong>Title:</strong> Customer PATCH applies
+<code>monthlyInstalment</code> even when the request is rejected for a
+forbidden field</p>
+<p><strong>Risk:</strong> A request rejected with 403 still changes
+money-relevant data, with no audit record. Customers and support see an
+error but the payment schedule has changed.</p>
+<p><strong>Steps (staging, test account T-0412, hypothetical):</strong>
+As account holder,
+<code>PATCH {"monthlyInstalment":"95.00","dunningBlock":true}</code>
+with a valid <code>If-Match</code>.</p>
+<p><strong>Observed:</strong> <code>403 FIELD_NOT_WRITABLE</code>. A
+follow-up agent <code>GET</code> shows instalment 95.00 and ETag changed
+v17→v18. No audit record. The January payment schedule shows 95.00.</p>
+<p><strong>Expected (agreed in refinement on [date]):</strong> The whole
+patch is rejected, with no changes and no version bump.</p>
+<p><strong>Not yet known:</strong> whether the collection service
+received the new schedule, and whether other forbidden fields behave the
+same. I tested <code>dunningBlock</code> only.</p>
+</blockquote>
+<p>Notice the last line. Saying what you have <strong>not</strong>
+verified keeps the report credible and tells the developer where to look
+next.</p>
+<hr />
+<h3
+id="soft-skill-arguing-for-atomic-rejection-without-owning-the-decision">Soft
+skill: arguing for atomic rejection without owning the decision</h3>
+<p>Developers may prefer "ignore unknown or forbidden fields" because it
+is forgiving to older app versions. That is a fair point, so don't treat
+it as an argument to win. Put the tradeoff in front of the PO in one
+paragraph:</p>
+<blockquote>
+<p>"If we ignore forbidden fields, a customer whose app sends a stale
+field sees success and believes something changed that didn't, and
+attempts to write protected fields leave no trace. If we reject the
+whole request, old clients that send extra fields will break, so we need
+to know which app versions send what. I can check production request
+logs for which fields clients actually send before we decide."</p>
+</blockquote>
+<p>You have offered evidence you can collect, named the cost of each
+option, and left the decision with the people who own it.</p>
+<hr />
+<h3 id="practical-challenge">Practical challenge</h3>
+<p><strong>Scenario (hypothetical, sports-data domain):</strong> A
+live-match data platform has
+<code>PATCH /v1/matches/{matchId}/events/{eventId}</code> for correcting
+recorded events (goal scorer, minute, event type). Roles: <strong>data
+scout</strong> (records events live), <strong>supervisor</strong>
+(approves corrections), <strong>customer feed consumer</strong>
+(read-only API client), and <strong>system</strong> (official-result
+import).</p>
+<p><strong>Your tasks (about 60 to 90 minutes):</strong></p>
+<ol type="1">
+<li>Build a <strong>field-ownership matrix</strong> for at least six
+fields, including one computed field (for example
+<code>scoreAfterEvent</code>) and one that should be locked after the
+match is marked <em>official</em>.</li>
+<li>Write <strong>five refinement questions</strong> whose answers would
+change your tests. At least one must cover <code>null</code> under Merge
+Patch, and one must cover what happens to downstream feeds when a goal's
+scorer is corrected.</li>
+<li>Design <strong>one lost-update scenario</strong> (scout and
+supervisor editing at once) as a timeline like the one above, with the
+expected status codes and final stored state.</li>
+<li>Write <strong>one no-partial-application check</strong> (pseudocode
+is fine) with a privileged read-back.</li>
+</ol>
+<p><strong>Completion evidence:</strong> one page (or a pull request to
+your team's test-design folder) containing the matrix, questions,
+timeline, and check. <strong>Checkpoint:</strong> someone else should be
+able to tell, for any cell in your matrix, which check covers it. If a
+cell has no check, either add one or write down why it is out of
+scope.</p>
+<p><strong>Try it at work this week:</strong> pick one real
+<code>PATCH</code> or <code>PUT</code> endpoint on your team. Bring an
+empty field-ownership matrix to the next refinement or code review, and
+count how many cells nobody could answer immediately. That number is a
+better argument for testability work than any general warning.</p>
+<hr />
+<h3 id="sources">Sources</h3>
+<ul>
+<li>James Bach, <a
+href="https://www.satisfice.com/download/heuristic-test-strategy-model">Heuristic
+Test Strategy Model (Satisfice)</a>: Product Factors (Data: persistence
+and lifecycle; Time: concurrency) used to derive the question set. Also
+hosted by DevelopSense: <a
+href="https://developsense.com/htsm">developsense.com/htsm</a>.</li>
+<li>OWASP, <a
+href="https://api-security.owasp.org/editions/2023/en/0xa3-broken-object-property-level-authorization">API3:2023
+Broken Object Property Level Authorization</a>: property-level exposure
+and mass assignment, with prevention guidance (allowlist writable
+fields, schema-validate responses).</li>
+<li>OWASP, <a
+href="https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/07-Input_Validation_Testing/20-Testing_for_Mass_Assignment">Web
+Security Testing Guide: Testing for Mass Assignment</a>.</li>
+<li>IETF, <a
+href="https://www.rfc-editor.org/rfc/rfc9110.html#name-if-match">RFC
+9110 §13.1.1 If-Match</a>: preventing lost updates, <code>412</code>,
+strong comparison, the "already applied" 2xx exception.</li>
+<li>IETF, <a href="https://www.rfc-editor.org/rfc/rfc7396">RFC 7396 JSON
+Merge Patch</a>: <code>null</code> removes a member.</li>
+<li>IETF, <a href="https://www.rfc-editor.org/rfc/rfc6585#section-3">RFC
+6585 §3, 428 Precondition Required</a>.</li>
+<li>MDN, <a
+href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/If-Match">If-Match
+header</a>: practical reference for client behaviour.</li>
+</ul>
+<p><em>All accounts, amounts, thresholds, roles, endpoints, and rules in
+this post are invented for teaching and do not describe any real
+supplier or platform.</em></p>
+</article>
+  <nav class="article-neighbors" aria-label="More articles"><a href="/qa-blog/posts/qa-thinking-day-60.html" rel="prev"><span>Previous</span>Agentic API and UI Testing for a Reward Journey: Preserve the Business Oracle Through Every Layer</a><a href="/qa-blog/posts/qa-thinking-day-62.html" rel="next"><span>Next</span>Testing Mobile Install Attribution: A Postback Is a Privacy-Limited Sample, Not a Receipt</a></nav>
+  <a class="back-link" href="/qa-blog/">← Back to all writing</a>
+</main>
+  <footer class="site-footer"><div class="content-width"><span>QA Field Notes</span><span>Testing, quality, and the decisions between them.</span></div></footer>
+</body>
+</html>

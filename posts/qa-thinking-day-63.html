@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A one-line story that sounds obvious can arrive in refinement and get estimated in about four minutes. Two sprints later the team finds out that product, development, billing operations and customer support eac">
+  <meta name="color-scheme" content="light">
+  <title>Refinement for a Customer-Submitted Meter Reading: &quot;Use the Customer&#39;s Reading&quot; Contains at Least Six Decisions Nobody Has Made Yet | QA Field Notes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/qa-blog/assets/site.css">
+  <script src="/qa-blog/assets/site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/qa-blog/" aria-label="QA Field Notes home"><span class="brand-mark" aria-hidden="true">Q<span>A</span></span><span>QA Field Notes</span></a>
+      <nav aria-label="Main navigation"><a href="/qa-blog/#thinking">Learning blog</a><a href="/qa-blog/#interview">Interview Q&A</a></nav>
+    </div>
+  </header>
+<main class="article-width">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/qa-blog/">All writing</a><span aria-hidden="true">/</span><span>Learning blog</span><span aria-hidden="true">/</span><span>Day 63</span></nav>
+  <article class="article-body"><h1 id="qa-thinking--day-63">QA Thinking — Day 63</h1>
+<h2
+id="refinement-for-a-customer-submitted-meter-reading-use-the-customers-reading-contains-at-least-six-decisions-nobody-has-made-yet">Refinement
+for a Customer-Submitted Meter Reading: "Use the Customer's Reading"
+Contains at Least Six Decisions Nobody Has Made Yet</h2>
+<p>A one-line story that sounds obvious can arrive in refinement and get
+estimated in about four minutes. Two sprints later the team finds out
+that product, development, billing operations and customer support each
+pictured a different feature.</p>
+<p>Today's story comes from energy retail, and it is one of those:</p>
+<blockquote>
+<p><strong>As a household customer without a working smart meter, I want
+to submit my meter reading in the app, so that my next bill uses my
+actual consumption instead of an estimate.</strong> <em>Acceptance
+criteria: Customer can enter a reading. Reading is validated. Next bill
+uses the reading.</em></p>
+</blockquote>
+<p>The supplier, app, API and numbers in this post are
+<strong>hypothetical</strong>. The regulatory references are real, come
+from Great Britain, and are used as an example of the kind of rule your
+own market may have. Check your own jurisdiction before you reuse any of
+them.</p>
+<p>This lesson does not repeat the general case for joining refinement
+(Day 3) or the decision-mapping approach for a single ambiguous word
+(Day 49). It works through <strong>preparing for one domain-heavy story,
+running an Example Mapping conversation on it, and leaving with
+artifacts the team can build and test from.</strong></p>
+<hr />
+<h2 id="1-domain-primer-what-a-meter-reading-actually-is">1. Domain
+primer: what a "meter reading" actually is</h2>
+<p>You can't ask good refinement questions in a domain you don't
+understand, so start with the business model.</p>
+<ul>
+<li><strong>A reading is a register value at a point in time</strong>,
+such as <code>13,102 kWh</code> on a given date. It is not a measure of
+consumption. Consumption is the difference between two readings divided
+over the days between them.</li>
+<li><strong>Estimated bills.</strong> When the supplier has no recent
+reading, it bills from an estimate, usually based on the customer's
+historical or expected annual consumption. Citizens Advice tells
+consumers that without readings "they'll send you estimated bills which
+might not be accurate." It recommends sending a reading so the supplier
+can issue an updated bill, and keeping photos of readings as proof in a
+dispute (<a
+href="https://www.citizensadvice.org.uk/consumer/energy/energy-supply/problems-with-your-energy-bill/energy-bill-too-high/">Citizens
+Advice</a>).</li>
+<li><strong>Catch-up bills and back-billing limits.</strong> If
+estimates were too low, a real reading later shows the difference and
+the supplier recovers it. In Great Britain, households and
+microbusinesses generally don't have to pay for energy used more than 12
+months ago if they were never correctly billed for it. There are
+exceptions where the customer "acted unreasonably," for example by
+blocking meter access (<a href="https://ofgem.gov.uk/node/167395">Ofgem:
+What to do if you get a back bill</a>). So one customer-entered number
+can trigger a financial correction that regulation limits.</li>
+<li><strong>Smart meters are not always smart.</strong> Citizens Advice
+points out that a smart meter which isn't sending automatic readings is
+not in "smart mode," and the customer has to submit readings manually.
+The story's phrase "without a working smart meter" is therefore a state
+that changes over time, not a fixed customer type.</li>
+<li><strong>Meter realities that break naive maths:</strong>
+<ul>
+<li>two-rate meters with day and night registers</li>
+<li>register rollover, for example a 5-digit dial going from 99,950 to
+00,120, which is 170 kWh of consumption and not −99,830</li>
+<li>meter exchanges, where the new meter starts near zero</li>
+<li>customers who misread a dial or type an extra digit</li>
+<li>customers moving in or out, where the reading date determines who
+pays</li>
+</ul></li>
+</ul>
+<p><strong>The domain's core risk:</strong> a reading is evidence that
+drives money, and it arrives from an untrusted, error-prone source. That
+source is a person squinting at a dial in a cellar.</p>
+<hr />
+<h2 id="2-preparation-40-minutes-before-the-session">2. Preparation: 40
+minutes before the session</h2>
+<p>DevelopSense's Michael Bolton argues that "all requirements documents
+are to some degree ambiguous or incomplete." He says testers work not
+only to compare the product to requirements but "to discover and help
+refine requirements" (<a
+href="https://developsense.com/?p=2313">DevelopSense, <em>Very Short
+Blog Posts (31)</em></a>). In refinement there is no product yet to
+test, so you test the story. You don't show up hoping to spot gaps. You
+prepare models that expose them.</p>
+<p><strong>Prep checklist (keep it to about 40 minutes):</strong></p>
+<table>
+<thead>
+<tr>
+<th>Prep step</th>
+<th>What you produce</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Find the oracle sources</td>
+<td>Links to the current billing rules doc, regulatory obligations, the
+existing reading-validation code or config, and recent support tickets
+tagged "estimated bill"</td>
+<td>You need to know what already exists before claiming something is
+missing</td>
+</tr>
+<tr>
+<td>Trace one reading end-to-end</td>
+<td>A rough sketch: app → reading API → validation → reading store →
+bill run → bill PDF/notification → payment</td>
+<td>Each arrow is a place where "uses the reading" can fail</td>
+</tr>
+<tr>
+<td>Draft 3–4 seed examples with real numbers</td>
+<td>See §3</td>
+<td>Concrete numbers make disagreement visible quickly</td>
+</tr>
+<tr>
+<td>Pre-write red cards</td>
+<td>Questions you already know nobody has answered</td>
+<td>Saves session time for questions you didn't foresee</td>
+</tr>
+<tr>
+<td>Note who is missing</td>
+<td>For example: "nobody from billing ops is invited"</td>
+<td>That is often the biggest risk in the room</td>
+</tr>
+</tbody>
+</table>
+<p><strong>A seed example worth bringing:</strong></p>
+<ul>
+<li>Last actual reading: <code>12,480 kWh</code> on 31 Aug 2026.</li>
+<li>Customer submits: <code>13,102 kWh</code> dated 31 Oct 2026.</li>
+<li>Consumption: 622 kWh over 61 days ≈ <strong>10.2
+kWh/day</strong>.</li>
+<li>Hypothetical estimated annual consumption: 3,200 kWh ≈ 8.77 kWh/day,
+so the expected value for 61 days is ≈ 535 kWh.</li>
+<li>Ratio of actual to expected: 622 / 535 ≈ <strong>1.16</strong>.</li>
+</ul>
+<p>Anyone would accept that reading. Now ask the room how they would
+handle 2.9×, 0.1×, a negative value, or a reading dated <em>before</em>
+the last actual reading. Those are the examples that make the story's
+real size visible.</p>
+<hr />
+<h2
+id="3-running-the-conversation-example-mapping-with-a-testers-eye">3.
+Running the conversation: Example Mapping with a tester's eye</h2>
+<p>Matt Wynne's <a
+href="https://cucumber.io/blog/bdd/example-mapping-introduction/">Example
+Mapping</a> uses four card colours:</p>
+<ul>
+<li>yellow for the story</li>
+<li>blue for rules</li>
+<li>green for examples</li>
+<li>red for questions nobody in the room can answer</li>
+</ul>
+<p>Wynne suggests about 25 minutes for a well-sized story and reads the
+table as a diagnostic:</p>
+<ul>
+<li>many red cards mean the team still has a lot to learn</li>
+<li>many blue cards suggest the story is too big</li>
+<li>a rule with many examples may hide several rules</li>
+</ul>
+<p>At the end, a thumb vote decides whether the story is ready.</p>
+<p>The tester's job is not to own the board. Your job is to keep pushing
+each rule toward a concrete example and to notice when an example breaks
+a rule.</p>
+<h3
+id="what-the-board-looked-like-after-25-minutes-hypothetical-session">What
+the board looked like after 25 minutes (hypothetical session)</h3>
+<p><strong>🟨 Story:</strong> Submit a meter reading in the app; the
+next bill uses it.</p>
+<p><strong>🟦 R1 — A reading must be plausible against expected
+consumption.</strong></p>
+<ul>
+<li>🟩 1.16× expected → accepted</li>
+<li>🟩 2.9× expected → ? <em>(the room split: accept, ask for a photo,
+or reject)</em></li>
+<li>🟩 0.1× expected (e.g. an empty holiday home) → ?</li>
+<li>🟥 <em>Who owns the plausibility thresholds, and are they config or
+code?</em> → owner: PO with billing ops</li>
+</ul>
+<p><strong>🟦 R2 — A reading lower than the previous actual reading is
+not normal consumption.</strong></p>
+<ul>
+<li>🟩 12,400 after 12,480, no meter exchange → reject with a "check the
+digits" message</li>
+<li>🟩 00,120 after 99,950 on a 5-digit register → rollover, 170 kWh,
+accepted</li>
+<li>🟩 Low reading after a recorded meter exchange → validate against
+the <em>new</em> meter's start reading</li>
+<li>🟥 <em>Does the app know the register's digit count and exchange
+history, or only the billing system?</em> → owner: dev lead</li>
+</ul>
+<p><strong>🟦 R3 — The reading date, not the submission time, determines
+which billing period it belongs to.</strong></p>
+<ul>
+<li>🟩 Photo taken 31 Oct, submitted 3 Nov, period closed 31 Oct →
+?</li>
+<li>🟩 Reading dated before the last actual reading → ?</li>
+<li>🟥 <em>If the bill run already produced an estimated October bill at
+02:00 on 1 Nov, does a reading dated 31 Oct trigger a re-bill, a
+correction on the next bill, or nothing?</em> → owner: PO with billing
+ops</li>
+</ul>
+<p><strong>🟦 R4 — Two-rate meters need a value for every
+register.</strong></p>
+<ul>
+<li>🟩 Day and night submitted → accepted as one reading event</li>
+<li>🟩 Only day submitted → ? (block submission, or accept
+partial?)</li>
+</ul>
+<p><strong>🟥 Unassigned for now:</strong> Can a corrected reading cause
+a catch-up charge that falls under the back-billing limit, and does
+billing already enforce that limit, or would a self-read create a new
+path around it?</p>
+<p><strong>Thumb vote:</strong> sideways. The board shows <strong>four
+rules, at least five unresolved examples, and four red cards.</strong>
+By Wynne's heuristics this story is not ready. The useful result is that
+the team now knows <em>why</em> it isn't ready.</p>
+<h3 id="three-ambiguities-that-surfaced">Three ambiguities that
+surfaced</h3>
+<ol type="1">
+<li><strong>"Next bill"</strong> could mean the bill for the period the
+reading falls in, the next bill to be produced, or a corrected version
+of a bill already issued. These have different code paths and different
+customer outcomes.</li>
+<li><strong>"Validated"</strong> could mean format validation (digits
+only, correct length), plausibility validation (R1), or physical
+verification (a photo). The developer heard the first, the PO meant the
+second, and support assumed the third.</li>
+<li><strong>"Uses the reading"</strong> could mean replacing the
+estimate, or storing the reading and letting the next scheduled bill
+pick it up. The first is a billing correction, with all of its
+regulatory and financial weight. The second is a data-capture
+feature.</li>
+</ol>
+<hr />
+<h2 id="4-questions-to-ask-by-audience">4. Questions to ask, by
+audience</h2>
+<p>Phrase questions so they <strong>ask for a decision, not an
+opinion.</strong> "Have we thought about rollover?" invites "yes." "For
+99,950 → 00,120, what should the customer see and what should the bill
+say?" demands an answer.</p>
+<p><strong>To product:</strong></p>
+<ul>
+<li>What is the outcome we want to move: fewer estimated bills, fewer
+billing complaints, or fewer support calls? Each leads to a different
+minimum viable slice.</li>
+<li>When a reading is implausible, do we prefer rejecting it (some
+customers give up) or accepting it and flagging it (some wrong bills go
+out)?</li>
+<li>Which customers are excluded: prepayment, business, smart meters in
+smart mode, customers in the middle of moving?</li>
+</ul>
+<p><strong>To development:</strong></p>
+<ul>
+<li>Where do the plausibility rules and register metadata live today? Is
+this new logic, or exposure of existing billing validation through a new
+API?</li>
+<li>What happens if the same reading is submitted twice, for example
+after a double tap or a network retry? Is the submission idempotent per
+meter, register and date?</li>
+<li>What happens when a reading arrives while the bill run is processing
+that account? Which one wins, and is that decided by a lock, a timestamp
+or luck?</li>
+<li>Which observable signal tells us a reading was used in a bill? Is
+there an event, a field, or nothing?</li>
+</ul>
+<p><strong>To design:</strong></p>
+<ul>
+<li>How does a customer with a two-rate meter tell which register is
+which on their physical meter?</li>
+<li>What does the rejection message say, and does it help the customer
+find their mistake (for example "This is lower than your last reading of
+12,480") or just block them?</li>
+<li>Is the photo optional, required on rejection, or not supported in
+this slice?</li>
+</ul>
+<p><strong>To billing ops and support (invite them, or take their
+questions in yourself):</strong></p>
+<ul>
+<li>Today, which manual corrections follow a wrong customer reading, and
+how long do they take?</li>
+<li>Which complaint categories would this feature make worse if it went
+wrong?</li>
+</ul>
+<hr />
+<h2 id="5-non-functional-needs-hidden-in-a-simple-form">5.
+Non-functional needs hidden in a "simple" form</h2>
+<p>Raise these in refinement. They are the usual place where "done" gets
+disputed later:</p>
+<ul>
+<li><strong>Auditability.</strong> Who submitted what, when, from which
+channel, and which bill used it. Disputes and regulatory complaints
+depend on this record.</li>
+<li><strong>Privacy and retention.</strong> If photos are added, they
+may show the inside of someone's home. Decide storage location, access
+rights and retention period before the first upload, not after.</li>
+<li><strong>Accessibility.</strong> Number entry with screen readers.
+Clear errors linked to the right field. A route for customers who can't
+read their meter at all (Citizens Advice mentions extra support for
+older or disabled customers).</li>
+<li><strong>Timing.</strong> A reading submitted at 23:58 on the last
+day of a period, with the client clock and server clock in different
+time zones.</li>
+<li><strong>Observability.</strong> A metric for submitted readings vs
+accepted vs used in billing. Without it, nobody can tell whether the
+feature works in production.</li>
+</ul>
+<hr />
+<h2 id="6-slicing-give-the-po-options-not-a-verdict">6. Slicing: give
+the PO options, not a verdict</h2>
+<p>Slicing is a product decision. QA's contribution is to show the
+<em>risk and learning</em> each option carries:</p>
+<table>
+<thead>
+<tr>
+<th>Slice</th>
+<th>Delivers</th>
+<th>Risk retired</th>
+<th>Risk deferred</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A. Capture only.</strong> Store validated single-register
+readings and let the next scheduled bill use them. No re-billing.</td>
+<td>Fewer future estimates</td>
+<td>Format and plausibility validation, idempotency, audit trail</td>
+<td>Already-issued estimated bills stay as they are (support still
+handles those)</td>
+</tr>
+<tr>
+<td><strong>B. A + two-rate meters</strong></td>
+<td>Covers more customers</td>
+<td>Register mapping</td>
+<td>Same as A</td>
+</tr>
+<tr>
+<td><strong>C. Correction of the most recent estimated
+bill</strong></td>
+<td>What customers actually want when they receive a bad estimate</td>
+<td>Bill-run race, re-bill logic</td>
+<td>Back-billing interaction, financial reconciliation, high regulatory
+weight</td>
+</tr>
+<tr>
+<td><strong>D. Photo evidence</strong></td>
+<td>Faster dispute resolution</td>
+<td>Plausibility disputes</td>
+<td>Privacy, storage, review workflow</td>
+</tr>
+</tbody>
+</table>
+<p>A reasonable recommendation is <strong>A first, with C as a separate
+story that gets its own refinement with billing ops in the
+room.</strong> Say it as a recommendation with reasons. The PO owns the
+order.</p>
+<hr />
+<h2 id="7-what-you-leave-the-room-with">7. What you leave the room
+with</h2>
+<p>A refinement session that produces only story points has failed.
+Leave with:</p>
+<ol type="1">
+<li><strong>A rules and examples table</strong> (the blue and green
+cards) attached to the story. The examples become acceptance checks
+later, at API level where possible.</li>
+<li><strong>A decision log.</strong> For example: "D1: Slice A only.
+Readings are not used to correct issued bills (PO, 27 Nov)."</li>
+<li><strong>Open questions, each with an owner and a due date.</strong>
+A red card without an owner is not a question, it is a future bug.</li>
+<li><strong>Testability asks</strong>, agreed with developers:
+<ul>
+<li>an API to set a meter's last actual reading and register
+configuration in test environments</li>
+<li>a way to trigger or simulate the bill run for one account</li>
+<li>an event or field that records which reading a bill used</li>
+</ul></li>
+<li><strong>A risk note</strong> of three or four lines, for example:
+"If R3 is wrong, customers receive bills that ignore readings they
+submitted on time. Detection: compare submitted-on-time readings with
+readings used in bills."</li>
+</ol>
+<h3
+id="a-reusable-prompt-for-drafting-your-prep-review-the-output-dont-paste-it-into-the-story">A
+reusable prompt for drafting your prep (review the output, don't paste
+it into the story)</h3>
+<pre><code>You are helping a tester prepare for backlog refinement.
+Story: &lt;paste story and acceptance criteria&gt;
+Known domain rules and sources: &lt;paste links or excerpts; mark each as verified or assumed&gt;
+Produce:
+1. Candidate business rules implied by the story, each marked &quot;stated&quot; or &quot;inferred&quot;.
+2. For each rule, 3 concrete examples with numbers: one clearly valid, one boundary, one likely to cause disagreement.
+3. Questions for product, development, design, and operations that ask for a decision, not an opinion.
+4. Non-functional concerns (audit, privacy, accessibility, timing, observability).
+Do not invent regulatory requirements. Where a rule depends on jurisdiction, say so and leave it as a question.</code></pre>
+<p>Treat what comes back as a <strong>proposal</strong>. Remove inferred
+rules you can't trace to a source, and never present a generated "rule"
+in the session as if someone had agreed it.</p>
+<hr />
+<h2 id="8-two-perspectives-on-the-same-story">8. Two perspectives on the
+same story</h2>
+<ul>
+<li><strong>QA perspective:</strong> how a reading can be wrong, late,
+duplicated, racing the bill run, or silently ignored, and what evidence
+would show it.</li>
+<li><strong>Product perspective:</strong> which outcome justifies
+building this. A <strong>hypothesis</strong>, not a verified cause:
+<em>estimated bills drive a large share of billing contacts, and
+self-submitted readings will reduce them.</em> The primary outcome would
+be the share of bills based on actual readings. Guardrails would be:
+<ul>
+<li>the rate of wrong-reading corrections</li>
+<li>plausibility rejections that end without a successful submission
+(customers giving up)</li>
+<li>billing complaints</li>
+<li>support handling time</li>
+</ul></li>
+</ul>
+<p>If wrong-reading corrections rise faster than estimated bills fall,
+the feature moved work around instead of reducing it.</p>
+<p><strong>PO skill to practise:</strong> offer to
+<strong>co-facilitate</strong> the next Example Mapping session with the
+PO. You keep time and push for examples. They own the rules and the
+thumb vote. Afterwards, ask them for one piece of feedback on whether
+your questions helped them decide.</p>
+<hr />
+<h2 id="practical-challenge-4560-minutes">Practical challenge (45–60
+minutes)</h2>
+<p>Pick one story in your team's upcoming backlog that has business
+rules (pricing, eligibility, limits, dates, money).</p>
+<ol type="1">
+<li><strong>Prep (20 min).</strong> Write 3 candidate rules, each with 3
+numeric examples (valid, boundary, contentious), and 5 decision-shaped
+questions addressed to named roles.</li>
+<li><strong>Run or join refinement.</strong> Use at least two of your
+contentious examples in the conversation.</li>
+<li><strong>Leave with artifacts.</strong> Record decisions with names
+and dates, open questions with owners, and one testability ask.</li>
+</ol>
+<p><strong>Evidence that you completed it:</strong></p>
+<ul>
+<li>Your prep sheet and the post-session rules and examples table, side
+by side.</li>
+<li>A count of examples that changed or created a rule during the
+session.</li>
+<li>At least one red card that now has an owner.</li>
+</ul>
+<p><strong>Checkpoint:</strong> If none of your examples changed
+anything, either the story was already well understood (good, write down
+why) or your examples weren't contentious enough. Next time, pick
+boundaries where <em>money moves or time runs out</em>.</p>
+<hr />
+<h2 id="sources">Sources</h2>
+<ul>
+<li>Michael Bolton, <a href="https://developsense.com/?p=2313"><em>Very
+Short Blog Posts (31): Ambiguous or Incomplete Requirements</em></a>,
+DevelopSense, 2016: testing as a way to discover and refine
+requirements, not only to check against them.</li>
+<li>Matt Wynne, <a
+href="https://cucumber.io/blog/bdd/example-mapping-introduction/"><em>Introducing
+Example Mapping</em></a>, Cucumber, 2015: card colours, the 25-minute
+timebox, reading the board, the thumb vote.</li>
+<li>Ofgem, <a href="https://ofgem.gov.uk/node/167395"><em>What to do if
+you get a back bill</em></a>: the 12-month back-billing limit for
+households and microbusinesses in Great Britain, and its
+exceptions.</li>
+<li>Citizens Advice, <a
+href="https://www.citizensadvice.org.uk/consumer/energy/energy-supply/problems-with-your-energy-bill/energy-bill-too-high/"><em>If
+you think you've been charged too much for your energy</em></a>:
+estimated bills, submitting readings, photos as proof, smart meters not
+in smart mode, support for customers who can't read their meter.</li>
+</ul>
+</article>
+  <nav class="article-neighbors" aria-label="More articles"><a href="/qa-blog/posts/qa-thinking-day-62.html" rel="prev"><span>Previous</span>Testing Mobile Install Attribution: A Postback Is a Privacy-Limited Sample, Not a Receipt</a><a href="/qa-blog/posts/qa-thinking-day-64.html" rel="next"><span>Next</span>&quot;14 Passed, 3 Healed&quot;: Check an AI Agent&#39;s Test Report Before You Trust the Green</a></nav>
+  <a class="back-link" href="/qa-blog/">← Back to all writing</a>
+</main>
+  <footer class="site-footer"><div class="content-width"><span>QA Field Notes</span><span>Testing, quality, and the decisions between them.</span></div></footer>
+</body>
+</html>

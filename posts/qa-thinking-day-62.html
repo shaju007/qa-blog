@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An advertiser&#39;s user-acquisition manager writes in:">
+  <meta name="color-scheme" content="light">
+  <title>Testing Mobile Install Attribution: A Postback Is a Privacy-Limited Sample, Not a Receipt | QA Field Notes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/qa-blog/assets/site.css">
+  <script src="/qa-blog/assets/site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/qa-blog/" aria-label="QA Field Notes home"><span class="brand-mark" aria-hidden="true">Q<span>A</span></span><span>QA Field Notes</span></a>
+      <nav aria-label="Main navigation"><a href="/qa-blog/#thinking">Learning blog</a><a href="/qa-blog/#interview">Interview Q&A</a></nav>
+    </div>
+  </header>
+<main class="article-width">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/qa-blog/">All writing</a><span aria-hidden="true">/</span><span>Learning blog</span><span aria-hidden="true">/</span><span>Day 62</span></nav>
+  <article class="article-body"><h1 id="qa-thinking--day-62">QA Thinking — Day 62</h1>
+<h2
+id="testing-mobile-install-attribution-a-postback-is-a-privacy-limited-sample-not-a-receipt">Testing
+Mobile Install Attribution: A Postback Is a Privacy-Limited Sample, Not
+a Receipt</h2>
+<p>An advertiser's user-acquisition manager writes in:</p>
+<blockquote>
+<p>"Your dashboard says Campaign 17 drove 1,840 iOS installs last week
+and an 18% level-10 rate. Our own analytics says level-10 completion for
+new players is closer to 30%. Also, last Tuesday's numbers changed three
+times. Which one is wrong?"</p>
+</blockquote>
+<p>Testers often hear this as a defect report and start looking for the
+bug. In privacy-preserving mobile attribution, the first job is to work
+out which differences the system is designed to produce. Then you look
+for the ones it isn't. Today's lesson is about testing a pipeline where
+every data source is incomplete on purpose. We'll use Apple's
+AdAttributionKit (AAK) and SKAdNetwork 4 postbacks as the worked
+integration.</p>
+<p><strong>Scenario scope (hypothetical):</strong> <em>Lantern Lane</em>
+is an invented puzzle game. It advertises through <em>Northwind
+Ads</em>, an invented ad network. Northwind receives Apple-signed
+postbacks, ingests them and shows the advertiser a campaign dashboard.
+Its bidder also uses the results to tune cost-per-install (CPI) bids.
+Every company name, number, and schema below is invented. The platform
+behavior comes from Apple's documentation, cited inline.</p>
+<hr />
+<h3 id="1-domain-primer-what-a-postback-actually-is">1. Domain primer:
+what a postback actually is</h3>
+<p><strong>Prerequisites:</strong> You know what an install, a campaign,
+and an ad network are, and you can read JSON and a JWS (a signed
+token).</p>
+<p>The journey runs across three parties:</p>
+<ol type="1">
+<li>A <strong>publisher app</strong> shows a Northwind ad for
+<em>Lantern Lane</em>. The ad is signed, so the device records an
+<em>impression</em>.</li>
+<li>The player installs (or re-engages with) <em>Lantern Lane</em> and
+opens it.</li>
+<li><em>Lantern Lane</em> calls <code>updateConversionValue(...)</code>
+as the player does things in the game.</li>
+<li>After the conversion window closes and a random delay passes, the
+<strong>device</strong> sends a signed <strong>postback</strong> to the
+ad network. If the advertiser opted in, a copy goes to the advertiser
+too.</li>
+</ol>
+<p>No user ID passes between the parties at any point. The facts that
+matter to a tester, from Apple's <a
+href="https://developer.apple.com/documentation/adattributionkit/receiving-ad-attributions-and-postbacks">Receiving
+ad attributions and postbacks</a> and <a
+href="https://developer.apple.com/documentation/adattributionkit/receiving-postbacks-in-multiple-conversion-windows">Receiving
+postbacks in multiple conversion windows</a>:</p>
+<table>
+<thead>
+<tr>
+<th>Concept</th>
+<th>Rule (per Apple docs)</th>
+<th>Why a tester cares</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Install eligibility</td>
+<td>View-through: install within 24 h. Click-through: within 30
+days.</td>
+<td>An "install" can be attributed weeks after the ad was shown.</td>
+</tr>
+<tr>
+<td>Winner vs non-winner</td>
+<td>One winning postback per install. Up to five other networks each get
+one non-winning postback (<code>did-win: false</code>).</td>
+<td>Counting <code>did-win: false</code> as installs inflates
+results.</td>
+</tr>
+<tr>
+<td>Re-engagement</td>
+<td>Click only, no non-winning postbacks, <code>conversion-type</code> =
+re-engagement. Monthly per-app and yearly per-device limits apply.</td>
+<td>Re-engagements mixed into "installs" mislabel the campaign.</td>
+</tr>
+<tr>
+<td>Conversion windows</td>
+<td>Days 0–2, 3–7, 8–35 after first launch, giving up to three postbacks
+(<code>postback-sequence-index</code> 0, 1, 2).</td>
+<td>One install can produce three rows that arrive weeks apart.</td>
+</tr>
+<tr>
+<td>Random delay</td>
+<td>24–48 h for postback 1. 24–144 h for postbacks 2 and 3.</td>
+<td>"Last Tuesday" keeps changing for more than a month.</td>
+</tr>
+<tr>
+<td>Locking</td>
+<td><code>lockPostback</code> finalizes a window early. Later updates in
+that window are ignored.</td>
+<td>If the app locks too early, it silently drops the player's later
+progress.</td>
+</tr>
+<tr>
+<td>Conversion values</td>
+<td>Fine value: 6 bits (0–63), postback 1 only, higher tiers only.
+Coarse value: <code>low</code>/<code>medium</code>/<code>high</code>,
+sent in lower tiers and in postbacks 2 and 3.</td>
+<td>The coarse values mean nothing on their own. The app defines
+them.</td>
+</tr>
+<tr>
+<td>Postback data tier (crowd anonymity)</td>
+<td>Apple assigns Tier 0–3 per download. The tier decides whether the
+conversion value, coarse value, publisher ID and country appear, and how
+many digits (2–4) the source identifier has. Tier 0 gets only postback
+1, with a 2-digit source ID. <code>country-code</code> appears only at
+Tier 3.</td>
+<td><strong>The data is filtered unevenly, and the filter is linked to
+crowd size.</strong></td>
+</tr>
+<tr>
+<td>Integrity</td>
+<td>Verify the JWS with Apple's key for the <code>kid</code>. Count only
+unique <code>postback-identifier</code>s. A <code>500</code> response
+makes the device retry up to nine times over up to 9 days. (<a
+href="https://developer.apple.com/documentation/adattributionkit/verifying-a-postback">Verifying
+a postback</a>)</td>
+<td>You need idempotent ingestion. Production must reject development
+keys.</td>
+</tr>
+</tbody>
+</table>
+<p>The fields that matter come from the <a
+href="https://developer.apple.com/documentation/adattributionkit/identifying-the-parameters-in-a-postback">postback
+parameters</a>: <code>did-win</code>, <code>conversion-type</code>,
+<code>postback-sequence-index</code>, <code>source-identifier</code>,
+<code>postback-identifier</code>, plus optional
+<code>conversion-value</code>, <code>coarse-conversion-value</code>,
+<code>publisher-item-identifier</code> and
+<code>country-code</code>.</p>
+<p>Note what's missing. The documented payload contains <strong>no
+install timestamp and no identifier that links a player's postback 2 to
+their postback 1</strong>. So the pipeline can only reason about
+<em>aggregates per window</em>, not about individual players. Some of
+the dashboard features the advertiser expects can't be built with full
+accuracy. Your testing should make that limit visible.</p>
+<hr />
+<h3 id="2-the-testing-stance-three-oracles-none-of-them-ground-truth">2.
+The testing stance: three oracles, none of them ground truth</h3>
+<p>Michael Bolton's <a
+href="https://developsense.com/blog/2012/04/all-oracles-are-heuristic">"All
+Oracles Are Heuristic"</a> is the right lens here. An oracle is a way of
+recognizing a <em>possible</em> problem. A mismatch with an oracle tells
+you to investigate, and it can't tell you whether the product, the
+oracle, or both are wrong.</p>
+<p>You have three oracles here, and each one is incomplete in a known
+way:</p>
+<table>
+<thead>
+<tr>
+<th>Oracle</th>
+<th>What it sees</th>
+<th>Known limitation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Advertiser's in-app analytics</td>
+<td>Every player who opens the app, with event timestamps</td>
+<td>Can't see which ad network or campaign drove the install (no
+user-level attribution). It also counts organic and other-network
+players.</td>
+</tr>
+<tr>
+<td>Postbacks received by Northwind</td>
+<td>Only installs where Northwind won, limited by data tier</td>
+<td>Delayed, tier-limited, coarse after window 1, no timestamps</td>
+</tr>
+<tr>
+<td>Northwind dashboard</td>
+<td>Whatever the ingestion and reporting code made of the postbacks</td>
+<td>Can add its own bugs on top of the platform's built-in limits</td>
+</tr>
+</tbody>
+</table>
+<p>The practical rule: <strong>for each gap between two oracles, first
+predict how large it should be from the documented platform behavior.
+Only the part you can't explain is a candidate bug.</strong> That turns
+"your numbers are wrong" into a testable claim.</p>
+<hr />
+<h3 id="3-worked-example-where-does-18-vs-30-come-from">3. Worked
+example: where does 18% vs 30% come from?</h3>
+<p>Hypothetical conversion-value schema that <em>Lantern Lane</em> gave
+Northwind:</p>
+<table>
+<thead>
+<tr>
+<th>Fine value</th>
+<th>Meaning</th>
+<th>Coarse value sent alongside</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Opened the app</td>
+<td><code>low</code></td>
+</tr>
+<tr>
+<td>1</td>
+<td>Finished the tutorial</td>
+<td><code>low</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td>Reached level 10, no purchase</td>
+<td><code>medium</code></td>
+</tr>
+<tr>
+<td>3–63</td>
+<td>Any purchase (revenue buckets)</td>
+<td><code>high</code></td>
+</tr>
+</tbody>
+</table>
+<p>Hypothetical postback-1 data for Campaign 17
+(<code>did-win: true</code>, <code>conversion-type: download</code>),
+1,000 postbacks:</p>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Postbacks</th>
+<th>Data present</th>
+<th>Breakdown</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>3 or 2</td>
+<td>600</td>
+<td>Fine value</td>
+<td>0–1: 420, 2: 120, ≥3: 60</td>
+</tr>
+<tr>
+<td>1</td>
+<td>300</td>
+<td>Coarse value only</td>
+<td>low: 230, medium: 50, high: 20</td>
+</tr>
+<tr>
+<td>0</td>
+<td>100</td>
+<td>Source ID only</td>
+<td>Unknown</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The dashboard's calculation (hypothetical bug):</strong> it
+counts players with fine value 2 as "level 10" and divides by all 1,000
+postbacks. 120 + 60 (purchasers assumed past level 10) = 180, so 180 /
+1,000 = <strong>18%</strong>. The Tier 1 and Tier 0 postbacks are
+treated as "did not reach level 10".</p>
+<p><strong>A defensible calculation:</strong></p>
+<ul>
+<li>Fine-value group: 180 / 600 = <strong>30%</strong> (only if
+"purchase implies level 10" is true, so confirm that rule with the
+advertiser).</li>
+<li>Coarse group: <code>medium</code> (50) definitely reached level 10.
+<code>high</code> (20) purchased, and may or may not have, depending on
+the same rule. <code>low</code> didn't.</li>
+<li>Tier 0: no information. Leave it out of the denominator and
+<strong>report it separately</strong> instead of counting it as
+failures.</li>
+</ul>
+<p>Honest output: "Level-10 rate among postbacks with conversion data:
+26.7% to 27.8% (230–250 of 900). 100 postbacks (10%) carried no
+conversion data." That's close to the advertiser's 30%. The remaining
+gap is a reasonable question to ask next. The advertiser's figure covers
+<em>all</em> new players, and players from this campaign may simply
+perform differently. That's a hypothesis to raise, not a defect.</p>
+<p>The bug report isn't "18% is wrong." It's: <strong>"Postbacks without
+a conversion value are counted as 'did not reach level 10'. Missing data
+is being treated as a negative outcome."</strong> That one sentence
+names the rule, the effect and the fix direction.</p>
+<hr />
+<h3 id="4-failure-modes-and-the-checks-that-find-them">4. Failure modes
+and the checks that find them</h3>
+<p>Arranged as a decision table you can review with the developer. Rows
+marked <em>(seam)</em> run after signature verification with injected
+payloads. Those are <strong>mocks of postback content, not real Apple
+postbacks</strong>, and the evidence should say so.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Input condition</th>
+<th>Expected business outcome</th>
+<th>How to exercise it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>did-win: false</code></td>
+<td>Stored for analysis. <strong>Not</strong> counted as an install. Not
+billed under a CPI deal.</td>
+<td>Seam + one real development postback if one can be generated</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Same <code>postback-identifier</code> delivered twice (e.g., the
+first try timed out after the write)</td>
+<td>Counted once. Second response is <code>200</code></td>
+<td>Seam. Also kill the ingester between write and response.</td>
+</tr>
+<tr>
+<td>3</td>
+<td>Unknown or malformed field causes a parse error</td>
+<td>Must <strong>not</strong> return <code>500</code> after a partial
+write, or the device retry loop runs for up to 9 days</td>
+<td>Seam: unknown extra key, wrong type for
+<code>postback-sequence-index</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td>Production endpoint receives
+<code>kid: apple-development-identifier/0</code> or <code>/1</code></td>
+<td>Rejected or quarantined. Never reaches advertiser reporting or
+billing.</td>
+<td>Replay a captured real development postback against the
+<em>production</em> config in a staging copy</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Signature invalid / <code>kid</code> unknown</td>
+<td>Rejected, logged, counted in a metric</td>
+<td>Seam: flip one byte of the JWS</td>
+</tr>
+<tr>
+<td>6</td>
+<td><code>conversion-value</code> absent, coarse present</td>
+<td>Goes into the coarse bucket, never read as fine value 0</td>
+<td>Seam</td>
+</tr>
+<tr>
+<td>7</td>
+<td>Both values absent (Tier 0 or app never mapped coarse)</td>
+<td>"No conversion data" bucket, shown separately</td>
+<td>Seam</td>
+</tr>
+<tr>
+<td>8</td>
+<td>2-digit <code>source-identifier</code> where campaign config uses 4
+digits</td>
+<td>Rolls up to the campaign level that the first two digits encode.
+Doesn't silently join to "unknown".</td>
+<td>Seam + review of the campaign-ID design (<a
+href="https://help.adjust.com/en/article/how-skadnetwork-4-works">Adjust's
+SKAN 4 guide</a> recommends putting the most important dimension in the
+first two digits)</td>
+</tr>
+<tr>
+<td>9</td>
+<td><code>postback-sequence-index</code> 1 or 2</td>
+<td>Added to the window-2/window-3 aggregate. <strong>Not</strong> a new
+install.</td>
+<td>Seam</td>
+</tr>
+<tr>
+<td>10</td>
+<td><code>conversion-type: re-engagement</code></td>
+<td>Separate metric. Not an install.</td>
+<td>Seam + real development postback</td>
+</tr>
+<tr>
+<td>11</td>
+<td><code>country-code</code> absent (anything below Tier 3)</td>
+<td>Country report shows an "undisclosed" row so per-country rows add up
+to the total</td>
+<td>Seam. Then check that the report totals reconcile.</td>
+</tr>
+<tr>
+<td>12</td>
+<td>App changes the schema meaning of fine value 2 in a new app
+version</td>
+<td>Raises a question rather than an assertion: postbacks don't show the
+app version. How does reporting tell old-schema values from new
+ones?</td>
+<td>Refinement question for the PO and advertiser</td>
+</tr>
+</tbody>
+</table>
+<p>Rows 3, 4 and 11 are the ones teams most often miss. Row 3 is an
+API-design question: what does the endpoint return on <em>partial</em>
+failure? Row 4 is a billing-integrity question that looks like a
+configuration detail.</p>
+<p><strong>Sketch (unexecuted, illustrative pytest-style checks against
+a hypothetical ingestion seam):</strong></p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Hypothetical: ingest_verified(payload) is the seam after JWS verification.</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> test_duplicate_postback_counted_once(ingest_verified, report):</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>    p <span class="op">=</span> make_payload(postback_identifier<span class="op">=</span><span class="st">&quot;A1&quot;</span>, did_win<span class="op">=</span><span class="va">True</span>, seq<span class="op">=</span><span class="dv">0</span>, fine<span class="op">=</span><span class="dv">2</span>)</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> ingest_verified(p).status <span class="op">==</span> <span class="dv">200</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> ingest_verified(p).status <span class="op">==</span> <span class="dv">200</span>          <span class="co"># retry must be safe</span></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> report.installs(campaign<span class="op">=</span><span class="st">&quot;17&quot;</span>) <span class="op">==</span> <span class="dv">1</span></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> test_missing_conversion_value_is_not_zero(ingest_verified, report):</span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>    ingest_verified(make_payload(did_win<span class="op">=</span><span class="va">True</span>, seq<span class="op">=</span><span class="dv">0</span>, fine<span class="op">=</span><span class="va">None</span>, coarse<span class="op">=</span><span class="st">&quot;medium&quot;</span>))</span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    ingest_verified(make_payload(did_win<span class="op">=</span><span class="va">True</span>, seq<span class="op">=</span><span class="dv">0</span>, fine<span class="op">=</span><span class="va">None</span>, coarse<span class="op">=</span><span class="va">None</span>))</span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    r <span class="op">=</span> report.window1(campaign<span class="op">=</span><span class="st">&quot;17&quot;</span>)</span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> r.fine_value_counts.get(<span class="dv">0</span>, <span class="dv">0</span>) <span class="op">==</span> <span class="dv">0</span></span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> r.coarse_counts[<span class="st">&quot;medium&quot;</span>] <span class="op">==</span> <span class="dv">1</span></span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    <span class="cf">assert</span> r.no_conversion_data <span class="op">==</span> <span class="dv">1</span></span></code></pre></div>
+<p>Code reviewers should watch for changes that delete row 6 or row 7
+assertions "because the dashboard number now matches". Matching an
+expected number is weak evidence if the reasoning behind it changed.</p>
+<hr />
+<h3 id="5-real-device-evidence-what-the-lab-can-and-cannot-show">5.
+Real-device evidence: what the lab can and cannot show</h3>
+<p>Apple's <a
+href="https://developer.apple.com/documentation/adattributionkit/testing-adattributionkit-with-developer-mode">Developer
+Mode testing guide</a> makes end-to-end testing practical. Each
+conversion window shrinks to 3 minutes (0–3, 3–6, 6–9), the postback
+delay drops to 5–10 minutes, and you can route postbacks through an HTTP
+proxy to capture them.</p>
+<p>Note the constraints, because they set what your evidence can
+claim:</p>
+<ul>
+<li>You need a <strong>production Apple ID</strong>. Sandbox accounts
+aren't supported.</li>
+<li>Development impressions use publisher item ID <code>0</code> (AAK)
+or source App Store ID <code>0</code> (SKAdNetwork app ads).</li>
+<li><strong>Production impressions take priority over development
+impressions</strong> at conversion, so a test device that saw a real ad
+can quietly invalidate the test.</li>
+<li>The Developer Mode switch turns itself off after <strong>two
+weeks</strong>, so a long-running test device can drift back to
+production timing.</li>
+<li><strong>Development postbacks come with the highest data tier crowd
+anonymity allows.</strong></li>
+</ul>
+<p>The last point is the key one. <strong>The lab shows you a Tier-3
+world, and production includes Tier 0 and Tier 1.</strong> A device test
+passing tells you the signing, delivery, endpoint, and happy-path
+parsing work. It tells you nothing about how reporting behaves when
+fields go missing. Cover that with the seam-level rows in section 4 and
+with production monitoring, and say so in your test summary:</p>
+<blockquote>
+<p><strong>Evidence scope:</strong> End-to-end verified on one iOS 18
+device with Developer Mode. We captured three development postbacks
+(sequence 0, 1, 2) via proxy and confirmed they were stored and counted
+once. These runs only cover the highest data tier. Missing-field
+behavior (rows 6–8, 11) is covered by injected payloads at the
+post-verification seam. Those are mocks, not Apple-generated
+postbacks.</p>
+</blockquote>
+<p><strong>Production signals to propose (observability):</strong>
+tier/field-presence mix per campaign per day,
+duplicate-<code>postback-identifier</code> rate, signature-failure count
+by <code>kid</code>, <code>5xx</code> rate on the postback endpoint, and
+arrival lag by sequence index. If Tier 0 suddenly jumps for one
+campaign, the dashboard will look like a performance drop. Someone
+should see that it's a data-completeness change before the advertiser
+cuts the budget.</p>
+<hr />
+<h3 id="6-where-this-touches-bidding">6. Where this touches bidding</h3>
+<p>When an ad network optimizes CPI bids on postback-derived signals,
+the same issues become pricing risks:</p>
+<ul>
+<li><strong>Freshness:</strong> window-1 signals are at least 24–48 h
+old. A bidder that reads "no postbacks yet" as "no conversions" will
+lower bids for every new campaign. Test: a campaign launched 12 h ago
+should fall back to a prior or minimum confidence, not to zero.</li>
+<li><strong>Missing data treated as a negative outcome</strong> (the 18%
+bug) feeding the bidder means it systematically underbids on supply with
+smaller crowds. Smaller publishers are more likely to produce low-tier
+postbacks.</li>
+<li><strong>Non-winning postbacks</strong> are useful signals for
+analysis, but if they're counted as wins, the network overpays for
+supply that only <em>assisted</em> the install.</li>
+</ul>
+<p>The advertiser has a stake here too. Return on ad spend (ROAS) is
+revenue over spend. If revenue comes from coarse <code>high</code>
+buckets only, any ROAS figure is an <em>estimate built on bucket
+assumptions</em>. Label it that way.</p>
+<hr />
+<h3
+id="7-soft-skill-explaining-both-numbers-are-right-without-sounding-defensive">7.
+Soft skill: explaining "both numbers are right" without sounding
+defensive</h3>
+<p>The account manager needs to answer the advertiser, and "it's
+privacy, numbers differ" sounds like an excuse. Give them an
+evidence-based structure instead:</p>
+<ol type="1">
+<li><strong>Separate the parts of the gap:</strong> "About 10% of
+postbacks carry no conversion data by design. Our dashboard was counting
+those as non-progressing players. That's our bug, and here's the fix
+date."</li>
+<li><strong>Name what's expected:</strong> "Your analytics counts all
+new players. We only see installs our network won, and we can't see
+individual players. Some difference will remain."</li>
+<li><strong>Commit to transparency:</strong> "We'll show a 'no
+conversion data' row and a data-maturity label on each install
+date."</li>
+<li><strong>Ask a question back:</strong> "Does a purchase always mean
+level 10 was reached in your game? Your answer changes the estimate by
+about one point."</li>
+</ol>
+<p>This is influence without authority. You aren't deciding the product
+change, but you're giving the PO and account manager a statement they
+can defend.</p>
+<p><strong>PO responsibility to practice:</strong> draft a one-paragraph
+backlog proposal for a "data maturity" indicator. Install dates under 3
+days old: "window 1 pending". Under ~41 days (35-day window plus up to 6
+days' delay): "later windows pending". Bring it to the PO with the
+advertiser complaint as evidence and let them decide its priority
+against other work.</p>
+<hr />
+<h3 id="8-challenge-6090-minutes">8. Challenge (60–90 minutes)</h3>
+<p>Pick any attribution or event pipeline you can access, or use the
+invented one above.</p>
+<ol type="1">
+<li><strong>Build the oracle table</strong> (section 2) for your system.
+Name at least three sources, and for each one write what it can't
+see.</li>
+<li><strong>Predict a gap:</strong> using documented platform rules
+(cite them), estimate how large the difference between two oracles
+<em>should</em> be. Write the estimate down before you look at the
+data.</li>
+<li><strong>Write six decision-table rows</strong> like section 4. At
+least one should cover duplicate or retried delivery, one missing data,
+and one test traffic reaching production reporting.</li>
+<li><strong>Write an evidence-scope paragraph</strong> like the one in
+section 5. Say which rows have real end-to-end evidence and which use
+injected payloads.</li>
+</ol>
+<p><strong>Completion evidence:</strong> a single page with the oracle
+table, your predicted gap with citations, the six rows, and the
+evidence-scope paragraph. <strong>Checkpoint:</strong> if someone reads
+only your evidence-scope paragraph, can they tell which claims you've
+<em>executed</em> and which you've <em>proposed</em>? If not, rewrite it
+before sharing.</p>
+<p><strong>Stretch:</strong> recompute the section 3 example under the
+alternative rule "purchase does <em>not</em> imply level 10". How does
+the range change, and which sentence in the advertiser reply has to
+change?</p>
+<hr />
+<h3 id="sources">Sources</h3>
+<ul>
+<li>Apple Developer, <a
+href="https://developer.apple.com/documentation/adattributionkit/receiving-ad-attributions-and-postbacks">Receiving
+ad attributions and postbacks</a>: install/re-engagement windows,
+winning and non-winning postbacks, 24–48 h minimum delay.</li>
+<li>Apple Developer, <a
+href="https://developer.apple.com/documentation/adattributionkit/receiving-postbacks-in-multiple-conversion-windows">Receiving
+postbacks in multiple conversion windows</a>: window ranges, random
+delays, locking, data tiers, field availability per tier.</li>
+<li>Apple Developer, <a
+href="https://developer.apple.com/documentation/adattributionkit/identifying-the-parameters-in-a-postback">Identifying
+the parameters in a postback</a>: payload fields and tier-controlled
+properties.</li>
+<li>Apple Developer, <a
+href="https://developer.apple.com/documentation/adattributionkit/verifying-a-postback">Verifying
+a postback</a>: signature keys by <code>kid</code>, uniqueness by
+<code>postback-identifier</code>, <code>500</code> retry behavior.</li>
+<li>Apple Developer, <a
+href="https://developer.apple.com/documentation/adattributionkit/testing-adattributionkit-with-developer-mode">Testing
+ad attributions with Developer Mode</a>: shortened windows, proxy
+inspection, highest-tier development postbacks, limitations.</li>
+<li>Apple Developer, <a
+href="https://developer.apple.com/documentation/storekit/skadnetwork/coarseconversionvalue">SKAdNetwork.CoarseConversionValue</a>:
+coarse values carry no built-in meaning.</li>
+<li>Michael Bolton, DevelopSense, <a
+href="https://developsense.com/blog/2012/04/all-oracles-are-heuristic">"All
+Oracles Are Heuristic"</a>: oracles point to possible problems and don't
+give verdicts.</li>
+<li>Adjust Help Center, <a
+href="https://help.adjust.com/en/article/how-skadnetwork-4-works">How
+SKAdNetwork 4 works</a>: vendor practitioner guidance on null
+combinations and source-identifier design. Used only for design advice;
+platform rules above are from Apple.</li>
+</ul>
+</article>
+  <nav class="article-neighbors" aria-label="More articles"><a href="/qa-blog/posts/qa-thinking-day-61.html" rel="prev"><span>Previous</span>Testing a PATCH Endpoint: Every Field Has an Owner, a Rule, and a History</a><a href="/qa-blog/posts/qa-thinking-day-63.html" rel="next"><span>Next</span>Refinement for a Customer-Submitted Meter Reading: &quot;Use the Customer&#39;s Reading&quot; Contains at Least Six Decisions Nobody Has Made Yet</a></nav>
+  <a class="back-link" href="/qa-blog/">← Back to all writing</a>
+</main>
+  <footer class="site-footer"><div class="content-width"><span>QA Field Notes</span><span>Testing, quality, and the decisions between them.</span></div></footer>
+</body>
+</html>

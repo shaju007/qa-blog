@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="This is an invented scenario. The utility, portal, numbers and log samples are hypothetical and illustrate the reasoning. They are not measured results from a real system.">
+  <meta name="color-scheme" content="light">
+  <title>Security wants the customer portal&#39;s idle timeout cut from 30 minutes to 5. The ticket says, &quot;One config value — no QA needed.&quot; Do you agree? | QA Field Notes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/qa-blog/assets/site.css">
+  <script src="/qa-blog/assets/site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/qa-blog/" aria-label="QA Field Notes home"><span class="brand-mark" aria-hidden="true">Q<span>A</span></span><span>QA Field Notes</span></a>
+      <nav aria-label="Main navigation"><a href="/qa-blog/#thinking">Learning blog</a><a href="/qa-blog/#interview">Interview Q&A</a></nav>
+    </div>
+  </header>
+<main class="article-width">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/qa-blog/">All writing</a><span aria-hidden="true">/</span><span>Interview Q&A</span><span aria-hidden="true">/</span><span>Day 37</span></nav>
+  <article class="article-body"><h1 id="qa-interview-qa--day-37">QA Interview Q&amp;A — Day 37</h1>
+<h2
+id="question-security-wants-the-customer-portals-idle-timeout-cut-from-30-minutes-to-5-the-ticket-says-one-config-value--no-qa-needed-do-you-agree">Question:
+Security wants the customer portal's idle timeout cut from 30 minutes to
+5. The ticket says, "One config value — no QA needed." Do you
+agree?</h2>
+<p><em>This is an invented scenario. The utility, portal, numbers and
+log samples are hypothetical and illustrate the reasoning. They are not
+measured results from a real system.</em></p>
+<p><strong>Context:</strong> A household energy supplier runs a web
+portal. Customers use it to submit meter readings, download bills,
+change the bank account (IBAN) their direct debit comes from, and apply
+for a hardship payment plan. The plan application is a long form:
+income, outgoings, uploaded documents and a free-text explanation. After
+a penetration test, the security lead opens a ticket: "Set session idle
+timeout to 5 minutes. OWASP recommends 2–5 minutes for high-value apps.
+One config value, no QA needed." The sprint is nearly full, and the
+engineering manager asks QA in planning whether that's fine.</p>
+<h2 id="answer">Answer</h2>
+<h3 id="the-short-answer">The short answer</h3>
+<p>No. That doesn't mean the security goal is wrong, and it doesn't mean
+QA gets to pick the number. An idle timeout is not one value. It is how
+several layers behave together: the identity provider's session, the app
+session, API tokens, front-end timers and background requests. It also
+touches three quality areas that people usually test separately:</p>
+<ul>
+<li><strong>Security:</strong> Does the timeout actually end the session
+on the server?</li>
+<li><strong>Accessibility:</strong> Can people who need more time keep
+it, without losing their work?</li>
+<li><strong>Performance:</strong> What happens when slow pages, uploads
+or a busy login service use up those five minutes?</li>
+</ul>
+<p>Bach's <a
+href="https://www.satisfice.com/download/heuristic-test-strategy-model">Heuristic
+Test Strategy Model</a> makes "quality criteria categories" their own
+focus area so that testers ask which criteria a change touches. This
+ticket touches at least three, and they pull against each other.</p>
+<p>Keep two questions apart:</p>
+<ol type="1">
+<li><strong>What should the value be?</strong> That is a risk decision
+owned by security and product, possibly per feature.</li>
+<li><strong>Does the system behave as intended at that value?</strong>
+That is testable, and it is where QA adds evidence.</li>
+</ol>
+<h3 id="step-1-find-out-what-problem-the-change-is-meant-to-solve">Step
+1: Find out what problem the change is meant to solve</h3>
+<p>Before discussing minutes, ask for the exact pen-test finding. Teams
+often turn findings into the nearest thing they can configure. Common
+session findings include:</p>
+<ul>
+<li>the session is still valid on the server after logout</li>
+<li>there is no absolute timeout, so the session lives as long as there
+is activity</li>
+<li>the session ID is not renewed after login</li>
+<li>the timeout is enforced only in browser JavaScript</li>
+</ul>
+<p>A 5-minute idle timeout fixes none of these. If the finding was
+"logout doesn't invalidate the server session," the ticket could ship
+and the vulnerability would remain.</p>
+<p>Then check what the standards actually say:</p>
+<ul>
+<li>The <a
+href="https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html">OWASP
+Session Management Cheat Sheet</a> says common idle timeouts are "2-5
+minutes for high-value applications and 15-30 minutes for low risk
+applications." It describes those as common ranges, not a rule. It also
+says every session should have an absolute timeout, and that expiry
+"must be enforced server-side."</li>
+<li><a href="https://pages.nist.gov/800-63-4/sp800-63b/session">NIST SP
+800-63B-4</a> (2025) says that at authentication assurance level AAL2,
+the inactivity timeout SHOULD be no more than one hour. It also says
+that "Session activity SHALL reset the inactivity timeout" and that the
+relying party MAY warn users before the session ends.</li>
+</ul>
+<p>So 30 minutes is not obviously non-compliant, and 5 minutes is a
+choice, not a requirement. The portal also isn't uniformly high-value.
+Submitting a meter reading is low risk. Changing the IBAN that receives
+refunds is high risk.</p>
+<p>A useful option to put on the table, not a recommendation to impose:
+keep a moderate idle timeout and require step-up re-authentication for
+sensitive actions such as changing the IBAN or contact email. That may
+lower risk more than a short global timeout, which mostly punishes slow
+users.</p>
+<h3 id="step-2-show-why-one-config-value-isnt-one-value">Step 2: Show
+why "one config value" isn't one value</h3>
+<p>Ask the developers to draw, on a whiteboard or in the ticket, every
+timer involved:</p>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Question to ask</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Identity provider (SSO) session</td>
+<td>If the app session expires but the IdP session is still alive, does
+the user get logged straight back in silently? If so, the change does
+nothing for security.</td>
+</tr>
+<tr>
+<td>App session (server)</td>
+<td>What counts as "activity"? Is it any request, or only user-initiated
+requests?</td>
+</tr>
+<tr>
+<td>Access/refresh tokens</td>
+<td>Does a 15-minute access token outlive a 5-minute session? Does the
+refresh flow quietly extend the session?</td>
+</tr>
+<tr>
+<td>Front-end timer</td>
+<td>When does the warning appear? Is it timed from page load or from the
+server's last-seen request?</td>
+</tr>
+<tr>
+<td>Background calls</td>
+<td>The consumption chart refreshes every 60 seconds. Does that count as
+activity?</td>
+</tr>
+</tbody>
+</table>
+<p>The last row is where the system can fail in two opposite
+directions:</p>
+<ul>
+<li><strong>The timeout never fires.</strong> If the chart's polling
+counts as activity, an unattended tab on a shared family computer stays
+logged in forever. The security control is ineffective, and nothing in
+the config shows it. The <a
+href="https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/06-Session_Management_Testing/07-Testing_Session_Timeout">OWASP
+testing guide</a> measures idle time from the last HTTP request the
+server received. Automatic requests count unless the code excludes
+them.</li>
+<li><strong>The timeout fires while the user is working.</strong> Typing
+into a form usually sends no requests. Someone spending eight minutes
+writing why they can't pay this month looks idle to the server. They
+press Submit, get the login page, and their explanation may be
+gone.</li>
+</ul>
+<h3
+id="step-3-accessibility-is-a-requirement-here-not-a-nice-to-have">Step
+3: Accessibility is a requirement here, not a nice-to-have</h3>
+<p><a
+href="https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html">WCAG
+2.2 Success Criterion 2.2.1 Timing Adjustable</a> is Level A, the
+baseline most accessibility policies require. For each time limit set by
+the content, users must be able to turn it off, adjust it to at least
+ten times the default, or be warned and given at least 20 seconds to
+extend it with a simple action. The real-time, essential and 20-hour
+exceptions don't fit here.</p>
+<p>The Understanding document says directly that a time limit set for
+security reasons still counts as set by the content. "It's a security
+control" is not an exemption.</p>
+<p>The criterion does not dictate the number. It dictates what has to
+surround the number. Things to test:</p>
+<ul>
+<li><strong>Screen reader users:</strong> Is the warning announced? Does
+focus move to the dialog, or does the warning only appear visually in a
+corner? Does a ticking countdown announce every second and drown out
+everything else? Test with at least one real screen reader/browser pair,
+such as NVDA with Firefox or VoiceOver with Safari, not just an
+automated scanner.</li>
+<li><strong>Keyboard and switch users:</strong> Can "Stay signed in" be
+reached and pressed easily? Someone using a switch device may need well
+over 20 seconds just to get to the button if focus isn't moved to
+it.</li>
+<li><strong>Cognitive load and zoom:</strong> Is the warning clear at
+400% zoom? Does it say what will be lost?</li>
+<li><strong>Data loss:</strong> <a
+href="https://www.w3.org/WAI/WCAG22/Understanding/timeouts.html">SC
+2.2.6 Timeouts</a> is Level AAA, so it is often not mandated. It asks
+that users be warned about inactivity that could cause data loss, unless
+the data is kept for more than 20 hours. For a hardship application,
+saving a draft is the most humane fix, whatever the legal minimum.</li>
+</ul>
+<p>The people a 5-minute timeout hurts most overlap heavily with the
+people applying for hardship plans: older customers, people with
+disabilities, and people under stress gathering documents from another
+room.</p>
+<h3 id="step-4-performance-eats-the-timer">Step 4: Performance eats the
+timer</h3>
+<ul>
+<li><strong>Slow responses:</strong> If uploading a scanned bank
+statement takes 90 seconds on a weak mobile connection, does that count
+as activity, or does the session expire mid-upload? Test with network
+throttling, such as Chrome DevTools' "Slow 4G" preset.</li>
+<li><strong>Slow "extend" call:</strong> At peak load, if the extend
+request takes 25 seconds, the user can press the button in time and
+still lose the session.</li>
+<li><strong>Background tabs:</strong> Browsers may throttle timers in
+background tabs, so the client's countdown can drift from the server's
+clock. The warning may appear after the server has already expired the
+session.</li>
+<li><strong>Login load:</strong> Shorter sessions mean more logins.
+Rough hypothetical numbers: 40,000 daily sessions, with 20% hitting the
+new timeout and re-authenticating once, adds 8,000 logins a day. If MFA
+sends a text message each time, that is 8,000 extra messages with real
+cost, all concentrated in busy periods such as an annual meter-reading
+campaign. Ask whether the identity provider and the SMS budget can
+handle that.</li>
+</ul>
+<h3 id="step-5-evidence-before-the-decision">Step 5: Evidence before the
+decision</h3>
+<p>Gather this before anyone argues about minutes:</p>
+<ol type="1">
+<li><strong>The original pen-test finding</strong>, quoted exactly.</li>
+<li><strong>How long users actually pause, per flow.</strong> From
+server logs, a distribution of the longest gap between requests in a
+session. Illustrative only: if 18% of completed hardship applications
+include a gap longer than 5 minutes, a global 5-minute timeout would
+interrupt almost one in five people applying for help.</li>
+<li><strong>Support tickets</strong> that mention "logged out," "lost my
+form" or "had to start again" under the current 30 minutes.</li>
+<li><strong>A short spike</strong> (a time-boxed technical
+investigation) in a test environment at the new setting, run through a
+test matrix.</li>
+</ol>
+<p>That matrix covers:</p>
+<ul>
+<li><strong>Server side:</strong> after 5:01 of idle time, replaying the
+old session cookie gets a 401 Unauthorized or a redirect; logout
+invalidates the session on the server; the absolute timeout fires even
+with continuous activity.</li>
+<li><strong>Browser side:</strong> the warning appears, is announced and
+can be used from the keyboard; "extend" works and is fast; two open tabs
+stay consistent; background polling does not count as activity; form
+data survives re-authentication, or the loss is at least announced.</li>
+<li><strong>What's local and what's deployed:</strong> results from a
+local stack with a mocked IdP are not results against the real identity
+provider and CDN. Label which is which.</li>
+</ul>
+<h3 id="what-to-say-in-the-meeting">What to say in the meeting</h3>
+<blockquote>
+<p>"I'm not arguing with the security goal, and the number isn't my
+call. I'm flagging that this isn't a single value: we have at least four
+timers, and the chart's polling may stop the timeout from ever firing.
+I'd like the exact pen-test finding attached, because if it was about
+logout or absolute expiry, five minutes doesn't fix it. WCAG 2.2.1 is
+Level A, so whatever value we pick needs an accessible warning and a
+working extend action. I'd also like to see the log data on long gaps in
+the hardship flow before we pick a number. I can bring that and a test
+matrix to Thursday. If security needs a fix this sprint, step-up
+authentication on the IBAN change might cut more risk with less harm.
+Security and product should make that call."</p>
+</blockquote>
+<p>This stays within QA's role. It names risks, asks for evidence,
+offers options and leaves the decision with the owners.</p>
+<h3 id="common-weak-answers">Common weak answers</h3>
+<ul>
+<li><strong>"Sure, it's config."</strong> This ignores the interactions
+between layers and the chance that the control doesn't work at all.</li>
+<li><strong>"Five minutes is bad UX, so I'll push back."</strong> That
+is an opinion against a security finding. Bring the gap data and the
+accessibility criterion instead.</li>
+<li><strong>"OWASP says 2–5, so it's correct."</strong> That treats
+common ranges as a mandate and skips asking what the finding actually
+was.</li>
+<li><strong>"Run axe on the warning dialog."</strong> Automated scanners
+won't tell you whether a switch user can extend in time or whether a
+countdown floods the screen reader.</li>
+<li><strong>Testing only that the logout happens.</strong> The security
+test that matters is that the server rejects the old token. A redirect
+in the browser proves nothing.</li>
+</ul>
+<h3 id="practice-artifact">Practice artifact</h3>
+<p>For an app you know, write a <strong>timeout behavior table</strong>
+with one row per timer (IdP, app session, access token, refresh token,
+front-end warning). Give each row four columns: the configured value,
+what resets it, where it is enforced, and what the user loses when it
+fires. Then add one row per long flow showing the observed pause length.
+Gaps in that table usually point to the bugs.</p>
+<h3 id="follow-up-questions">Follow-up questions</h3>
+<ol type="1">
+<li><em>Security agrees to step-up authentication for the IBAN change,
+but wants it to apply to the mobile app too, which uses long-lived
+refresh tokens. What changes in your test approach?</em> Hint: biometric
+re-authentication, backgrounded apps, token revocation, and what "idle"
+means on a phone.</li>
+<li><em>Product proposes autosaving the hardship form every 30 seconds.
+Doesn't that just reintroduce the keep-alive problem?</em> Hint:
+separate saving the draft from extending the session, and decide where
+the draft is stored and for how long, given that it holds sensitive
+financial data.</li>
+</ol>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a
+href="https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html">W3C
+— Understanding SC 2.2.1 Timing Adjustable (WCAG 2.2)</a>: the
+turn-off/adjust/extend options, the 20-second minimum, and the explicit
+statement that security time limits count as set by the content. This is
+the core accessibility oracle for the answer.</li>
+<li><a
+href="https://www.w3.org/WAI/WCAG22/Understanding/timeouts.html">W3C —
+Understanding SC 2.2.6 Timeouts (WCAG 2.2)</a>: the AAA criterion on
+warning about data loss from inactivity, with the 20-hour preservation
+alternative. Used for the draft-saving argument.</li>
+<li><a
+href="https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html">OWASP
+Session Management Cheat Sheet</a>: the 2–5 / 15–30 minute ranges,
+absolute timeouts, and server-side enforcement. Shows the ticket's
+"OWASP recommends" claim is a common range, not a mandate.</li>
+<li><a
+href="https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/06-Session_Management_Testing/07-Testing_Session_Timeout">OWASP
+Web Security Testing Guide — Testing Session Timeout</a>: idle time is
+measured from the last HTTP request received, and expiry must be
+verified on the server. This is the basis for the polling and
+token-replay tests.</li>
+<li><a href="https://pages.nist.gov/800-63-4/sp800-63b/session">NIST SP
+800-63B-4 — Session Management</a>: activity resets the inactivity
+timer, a warning before expiry is optional, and the AAL2 inactivity
+guidance is "no more than 1 hour." Puts the 30-minute baseline in
+context.</li>
+<li><a
+href="https://www.satisfice.com/download/heuristic-test-strategy-model">Satisfice
+— Heuristic Test Strategy Model (James Bach, v6.3)</a>: treats quality
+criteria categories as a distinct focus area of test strategy. Used to
+frame the change as touching security, usability/accessibility and
+performance at once, rather than as a single config check.</li>
+</ul>
+</article>
+  <nav class="article-neighbors" aria-label="More articles"><a href="/qa-blog/posts/qa-interview-day-36.html" rel="prev"><span>Previous</span>Every API test is green and every call returns 200. A seller&#39;s accounting integration still says its nightly order sync misses a few orders each week. The developer says, &quot;Our API is correct. It&#39;s their client.&quot; How do you find out who&#39;s right?</a></nav>
+  <a class="back-link" href="/qa-blog/">← Back to all writing</a>
+</main>
+  <footer class="site-footer"><div class="content-width"><span>QA Field Notes</span><span>Testing, quality, and the decisions between them.</span></div></footer>
+</body>
+</html>

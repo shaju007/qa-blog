@@ -1,0 +1,753 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Most product-improvement lessons start with a player clicking something. Today&#39;s starts with a different user: a small game studio that integrated an ad SDK, shipped its game, and two weeks later was still look">
+  <meta name="color-scheme" content="light">
+  <title>The Publisher Who Shipped and Earned Nothing: Following an SDK Integration Journey From &quot;Test Ads Work&quot; to a First Payout | QA Field Notes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/qa-blog/assets/site.css">
+  <script src="/qa-blog/assets/site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/qa-blog/" aria-label="QA Field Notes home"><span class="brand-mark" aria-hidden="true">Q<span>A</span></span><span>QA Field Notes</span></a>
+      <nav aria-label="Main navigation"><a href="/qa-blog/#thinking">Learning blog</a><a href="/qa-blog/#interview">Interview Q&A</a></nav>
+    </div>
+  </header>
+<main class="article-width">
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="/qa-blog/">All writing</a><span aria-hidden="true">/</span><span>Learning blog</span><span aria-hidden="true">/</span><span>Day 65</span></nav>
+  <article class="article-body"><h1 id="qa-thinking--day-65">QA Thinking — Day 65</h1>
+<h2
+id="the-publisher-who-shipped-and-earned-nothing-following-an-sdk-integration-journey-from-test-ads-work-to-a-first-payout">The
+Publisher Who Shipped and Earned Nothing: Following an SDK Integration
+Journey From "Test Ads Work" to a First Payout</h2>
+<p>Most product-improvement lessons start with a player clicking
+something. Today's starts with a different user: a small game studio
+that integrated an ad SDK, shipped its game, and two weeks later was
+still looking at a revenue dashboard showing €0.00.</p>
+<p>The scenario is hypothetical. It's an invented rewarded-video
+platform that I'll call "the platform", and every number below is made
+up so the calculations can be shown. The investigation pattern is real,
+though, and it fits any product where the first user is a developer
+integrating your SDK or API: payments SDKs, analytics SDKs, identity
+providers, sports-data feeds.</p>
+<p>Today's lesson has two goals:</p>
+<ol type="1">
+<li><strong>QA view:</strong> find out what actually happens between
+"the SDK is installed" and "the publisher gets paid", and where that
+journey quietly breaks.</li>
+<li><strong>Product Owner view:</strong> turn what you find into a
+ranked opportunity, a small experiment, and a decision rule, while
+leaving prioritization with the PO.</li>
+</ol>
+<hr />
+<h2 id="1-why-this-journey-is-easy-to-miss">1. Why this journey is easy
+to miss</h2>
+<p>A typical SDK test suite checks things like these: the SDK
+initializes, an ad loads, the reward callback fires, and the impression
+event reaches the pipeline. All of them can pass while publishers still
+earn nothing, because many of the steps that decide whether money flows
+happen <strong>outside your code</strong>:</p>
+<ul>
+<li>The publisher's <strong>release build</strong> may still be in test
+mode.</li>
+<li>The publisher's <strong>developer website</strong> has to publish a
+correct <code>app-ads.txt</code> file, and the <strong>store
+listing</strong> has to point to that website.</li>
+<li>Demand partners <strong>crawl</strong> that file on their own
+schedule.</li>
+<li>Revenue reporting has its own <strong>data-freshness
+delay</strong>.</li>
+</ul>
+<p>James Bach's <a
+href="https://www.satisfice.com/download/heuristic-test-strategy-model">Heuristic
+Test Strategy Model (v6.3)</a> helps here if you treat it as a set of
+questions rather than a checklist:</p>
+<ul>
+<li><strong>Product factors → Operations.</strong> Who are the users,
+and what is their environment? Here the user isn't a player. It's a
+two-person studio with no ad-ops specialist, working from a Unity export
+and a WordPress site. <em>Common use</em>: copy the sample code, which
+includes test IDs. <em>Disfavored use</em>: ship the sample code
+unchanged.</li>
+<li><strong>Quality criteria → Installability, and Development
+(supportability, testability).</strong> For an SDK business,
+installability matters for revenue. If a publisher can't tell whether
+the integration is production-ready, the product is hard to install,
+even when every API call works.</li>
+<li><strong>Project elements → Customers and Information.</strong> Who
+can tell you what really happens after launch? Usually support and
+partner managers. Their ticket history is test data.</li>
+</ul>
+<p>HTSM is useful here because it makes you name the user and the
+environment before you choose checks. If you never ask "who installs
+this, and where?", your suite will keep proving that the SDK works on
+your own machine.</p>
+<hr />
+<h2 id="2-map-the-journey-before-choosing-an-improvement">2. Map the
+journey before choosing an improvement</h2>
+<p>Map stages and evidence, not features. For each stage, ask:
+<strong>what does the publisher believe, what is actually true, and
+where would we see the difference?</strong></p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Stage</th>
+<th>Publisher believes</th>
+<th>What must actually be true</th>
+<th>Where QA can see it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Account + app + ad unit created</td>
+<td>"I'm set up"</td>
+<td>Ad unit IDs exist and are tied to the right app/platform</td>
+<td>Dashboard API, config DB</td>
+</tr>
+<tr>
+<td>2</td>
+<td>SDK integrated, test ads show</td>
+<td>"Integration works"</td>
+<td>Test mode is <strong>only</strong> active on test devices or debug
+builds</td>
+<td>SDK init payload: <code>test_mode</code>, build type</td>
+</tr>
+<tr>
+<td>3</td>
+<td>App published to store</td>
+<td>"I'm live"</td>
+<td>Store listing has a developer website URL; app ID linked in the
+dashboard</td>
+<td>Store metadata fetch, dashboard linkage</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Authorized-seller file verified</td>
+<td>(usually unaware this exists)</td>
+<td><code>app-ads.txt</code> exists at the developer domain's root,
+contains the platform's entry, and has been crawled</td>
+<td>Crawler status table, crawl timestamps</td>
+</tr>
+<tr>
+<td>5</td>
+<td>First live paid impression</td>
+<td>"Money is coming"</td>
+<td>Live requests get filled by real demand; reward still delivered</td>
+<td>Request/fill logs by app, first-paid-impression timestamp</td>
+</tr>
+<tr>
+<td>6</td>
+<td>Earnings visible</td>
+<td>"I can see what I earned"</td>
+<td>Reporting pipeline has processed the day; estimated vs. finalized is
+clear</td>
+<td>Report freshness metadata</td>
+</tr>
+<tr>
+<td>7</td>
+<td>First payout</td>
+<td>"I got paid"</td>
+<td>Threshold reached, tax/payment profile complete</td>
+<td>Payout ledger</td>
+</tr>
+</tbody>
+</table>
+<p>Stage 4 is the one testers miss most often, so it needs a little
+domain background.</p>
+<p><strong>Domain primer: <code>app-ads.txt</code>.</strong> This is an
+IAB Tech Lab standard, an extension of ads.txt for apps. The app's
+developer publishes a plain-text list of the ad systems authorized to
+sell its inventory, hosted at the root of the developer website named in
+the app-store listing. Each record names the ad system's domain, the
+publisher's account ID in that system, the relationship
+(<code>DIRECT</code> or <code>RESELLER</code>), and an optional
+certification authority ID. The record format comes from the IAB <a
+href="https://raw.githubusercontent.com/InteractiveAdvertisingBureau/Supply-Chain-Validation/main/ads.txt%20v1.1.md">ads.txt
+1.1 specification</a>. Buyers use the file to avoid inventory sold
+through unauthorized channels, so it is an anti-fraud control.</p>
+<p>Google's <a
+href="https://support.google.com/admob/answer/9363762">AdMob app-ads.txt
+help page</a> shows how many places this can go wrong in practice:</p>
+<ul>
+<li>the developer website must be linked in the store listing (on the
+App Store, in the marketing URL field);</li>
+<li>the crawler uses the hostname of that URL and looks up to one
+subdomain level, excluding <code>www.</code> and <code>m.</code>;</li>
+<li>redirects are allowed;</li>
+<li>verification can take up to 24 hours, and so can store-listing
+changes.</li>
+</ul>
+<p><strong>Note:</strong> these are AdMob's rules, not universal rules.
+Use them as a verified example of how one major platform behaves, and
+check each demand partner's own documentation for its rules.</p>
+<p>For stage 2, Google's <a
+href="https://developers.google.com/admob/android/test-ads">test ads
+guide</a> is direct about the stakes. Use test ads during development so
+you can click them without charging advertisers; clicking too many live
+ads risks your account being flagged for invalid activity. And before
+release, replace the demo ad unit IDs and remove the code that sets test
+device IDs. In other words, a major platform documents "test
+configuration shipped to production" as a known failure mode.</p>
+<hr />
+<h2 id="3-two-perspectives-on-the-same-funnel">3. Two perspectives on
+the same funnel</h2>
+<p>Suppose a hypothetical funnel query shows:</p>
+<blockquote>
+<p>Of 1,200 apps that called SDK init for the first time in Q3,
+<strong>41%</strong> never recorded a live paid impression within 14
+days of their first production-build init.</p>
+</blockquote>
+<p>A QA engineer and a product thinker read that same line
+differently:</p>
+<table>
+<thead>
+<tr>
+<th>QA asks</th>
+<th>Product thinking asks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>What exactly counts as "production build"? Is the denominator
+right?</td>
+<td>Who are these publishers, and what were they trying to achieve?</td>
+</tr>
+<tr>
+<td>Is "no paid impression" a measurement artifact, for example
+reporting lag or a missing join?</td>
+<td>How many of them matter to the business, and how much?</td>
+</tr>
+<tr>
+<td>Which stalls can I reproduce, and which only appear in the
+field?</td>
+<td>Is this one opportunity or several different pains?</td>
+</tr>
+<tr>
+<td>What evidence would show a cause, rather than a correlation?</td>
+<td>What is the smallest thing we could try, and how would we know it
+helped?</td>
+</tr>
+</tbody>
+</table>
+<p>You need both. Without the QA questions, the team optimizes a metric
+that may be counting the wrong thing. Without the product questions, the
+team fixes the most reproducible bug instead of the pain that costs the
+most publishers.</p>
+<hr />
+<h2 id="4-worked-opportunity-note-all-evidence-hypothetical">4. Worked
+opportunity note (all evidence hypothetical)</h2>
+<h3 id="41-affected-user-and-goal">4.1 Affected user and goal</h3>
+<p><strong>User:</strong> independent mobile game studios with fewer
+than 5 people, integrating the rewarded-video SDK for the first time,
+without an ad-ops specialist. <strong>Goal:</strong> start earning ad
+revenue from their released game without degrading their players'
+experience, and know it's working within days rather than weeks.</p>
+<h3 id="42-observations-hypotheses-verified-causes-kept-separate">4.2
+Observations, hypotheses, verified causes, kept separate</h3>
+<p>A common failure is to write "publishers are failing because of
+app-ads.txt" when you have only shown that some stalled apps lack the
+file. So label every statement:</p>
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Statement</th>
+<th>Type</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>O1</td>
+<td>41% of first-time apps had no live paid impression within 14
+days</td>
+<td><strong>Observation</strong> (pending denominator check)</td>
+<td>Funnel query v2; QA checked that the "first production init"
+definition excludes emulator traffic</td>
+</tr>
+<tr>
+<td>O2</td>
+<td>23% of support tickets from new publishers in Q3 are tagged "no live
+ads" or "revenue zero"</td>
+<td><strong>Observation</strong></td>
+<td>Ticket export; tags applied by support, not audited</td>
+</tr>
+<tr>
+<td>O3</td>
+<td>In a random sample of 60 stalled apps: 19 sent
+<code>test_mode=true</code> from release builds; 21 had no verified
+<code>app-ads.txt</code>; 14 had under 50 daily active users; 9 had none
+of these signals (some had more than one)</td>
+<td><strong>Observation</strong> from QA audit</td>
+<td>Audit sheet with app IDs, SDK init payloads, crawler status</td>
+</tr>
+<tr>
+<td>H1</td>
+<td>Shipping test configuration is a main cause of stalls</td>
+<td><strong>Hypothesis</strong></td>
+<td>Consistent with O3; not yet shown that removing it produces
+earnings</td>
+</tr>
+<tr>
+<td>H2</td>
+<td>Missing <code>app-ads.txt</code> reduces fill enough to look like
+zero</td>
+<td><strong>Hypothesis</strong></td>
+<td>Plausible given the buyer-side purpose, but how much it matters
+depends on our demand partners' rules</td>
+</tr>
+<tr>
+<td>H3</td>
+<td>Some "stalls" are reporting lag: earnings exist but aren't shown
+yet</td>
+<td><strong>Hypothesis</strong></td>
+<td>3 of the 9 unexplained apps had paid impressions in raw logs not yet
+in the dashboard</td>
+</tr>
+<tr>
+<td>V1</td>
+<td>Release builds made with the platform's Unity sample project keep
+the test-device list, because the sample sets it in a script that isn't
+excluded from release builds</td>
+<td><strong>Verified cause</strong> (for that path only)</td>
+<td>Reproduced on two devices with a clean release build; SDK init
+payload captured; dev confirmed the code path</td>
+</tr>
+</tbody>
+</table>
+<p>V1 is the only verified cause, and it covers one integration path.
+The note should say exactly that.</p>
+<h3 id="43-frequency-and-impact">4.3 Frequency and impact</h3>
+<ul>
+<li><strong>Reach:</strong> from O3, roughly a third of stalled apps
+show the test-mode signal and about a third show the
+<code>app-ads.txt</code> signal. Extrapolated to the Q3 cohort that's
+about 150–165 apps each, but with a sample of 60 those are rough
+estimates.</li>
+<li><strong>Severity for the publisher:</strong> total. Zero revenue,
+and they may uninstall the SDK.</li>
+<li><strong>Severity for the platform:</strong> lost supply. Some apps
+would never have earned much anyway (the 14 with under 50 DAU), which is
+an alternative explanation that shrinks the real opportunity.</li>
+</ul>
+<h3
+id="44-alternative-explanations-to-rule-out-before-building-anything">4.4
+Alternative explanations to rule out before building anything</h3>
+<ol type="1">
+<li><strong>Tiny apps.</strong> No traffic, no revenue, and no
+onboarding fix changes that. Exclude apps under a DAU threshold from the
+primary metric, or report them separately.</li>
+<li><strong>Reporting lag (H3).</strong> If earnings exist but appear
+late, the fix is to communicate data freshness, not to change
+onboarding.</li>
+<li><strong>Regional demand.</strong> Low fill in some markets could
+look like a stall. Check fill rate by country before blaming setup.</li>
+<li><strong>Measurement bug in the funnel.</strong> Example: the "first
+production init" timestamp resets on SDK upgrade. QA owns checking this,
+because the metric itself can be tested.</li>
+</ol>
+<h3 id="45-separate-opportunities-from-solutions">4.5 Separate
+opportunities from solutions</h3>
+<p>Teresa Torres's <a
+href="https://www.producttalk.org/2023/12/opportunity-solution-trees/">opportunity
+solution tree</a> defines an opportunity as an unmet customer need, pain
+point, or desire, and a solution as something you offer to address it.
+Her test for a solution in disguise: if there's only one way to address
+it, it's probably a solution. Applied here:</p>
+<table>
+<thead>
+<tr>
+<th>Opportunity (pain)</th>
+<th>Candidate solutions (many per opportunity)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>OP-A:</strong> "I can't tell whether my integration is
+production-ready before I ship."</td>
+<td>SDK logs a loud warning when test mode is on in a release build ·
+dashboard readiness checklist · fix the Unity sample · pre-launch
+email</td>
+</tr>
+<tr>
+<td><strong>OP-B:</strong> "After launch, I can't tell why I'm earning
+nothing."</td>
+<td>Per-app diagnostics panel (test mode seen? <code>app-ads.txt</code>
+verified? fill by country?) · support macro with the same checks</td>
+</tr>
+<tr>
+<td><strong>OP-C:</strong> "I don't know when my earnings are
+real."</td>
+<td>"Estimated, updated through HH:MM UTC" label ·
+finalized-vs-estimated split</td>
+</tr>
+</tbody>
+</table>
+<p>"Build a readiness dashboard" is a solution. Putting it in the
+opportunity column would hide the cheaper options, such as fixing the
+sample project.</p>
+<h3 id="46-compare-opportunities-then-estimate-effort-on-solutions">4.6
+Compare opportunities, then estimate effort on solutions</h3>
+<p>Torres deliberately leaves effort out when comparing
+<em>opportunities</em>, because a pain that looks expensive may have a
+cheap solution. So compare the pains on reach, severity, and confidence,
+and estimate effort only for candidate solutions. This is a QA-drafted
+input for the PO, not a ranking decision:</p>
+<table>
+<thead>
+<tr>
+<th>Opportunity</th>
+<th>Reach (Q3 cohort, est.)</th>
+<th>Severity</th>
+<th>Confidence</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OP-A</td>
+<td>~150–200 apps</td>
+<td>Total revenue loss</td>
+<td><strong>Medium–high</strong>: V1 verified for one path</td>
+<td>Has a cause we can fix</td>
+</tr>
+<tr>
+<td>OP-B</td>
+<td>~165 apps (<code>app-ads.txt</code>) + unknown</td>
+<td>Total or partial</td>
+<td><strong>Medium</strong>: H2 unverified for our demand mix</td>
+<td>Depends on partner rules</td>
+</tr>
+<tr>
+<td>OP-C</td>
+<td>Unknown; 3/60 in sample</td>
+<td>Low (money arrives, trust suffers)</td>
+<td><strong>Low</strong></td>
+<td>Needs ticket analysis first</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>Solution (for OP-A)</th>
+<th>Effort (team's estimate)</th>
+<th>Risk</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fix the Unity sample project</td>
+<td>Hours</td>
+<td>Only helps future integrations</td>
+</tr>
+<tr>
+<td>SDK warning in release builds</td>
+<td>~1 sprint</td>
+<td>False positives on legitimate QA builds; log noise</td>
+</tr>
+<tr>
+<td>Dashboard readiness check</td>
+<td>2–3 sprints</td>
+<td>The check itself can be wrong (see §5)</td>
+</tr>
+</tbody>
+</table>
+<h3 id="47-look-at-what-already-exists-before-claiming-a-gap">4.7 Look
+at what already exists before claiming a gap</h3>
+<p>Before proposing "diagnostics no one offers", check both your own
+product and comparable ones:</p>
+<ul>
+<li><strong>Your own product:</strong> in this hypothetical, the
+dashboard <em>already</em> shows an <code>app-ads.txt</code> status.
+It's three clicks deep under App settings, and it says "Not found"
+during the first 24 hours even when the file is correct. That's a
+findability and messaging problem, not a missing feature.</li>
+<li><strong>A comparable product:</strong> Google's AdMob has <a
+href="https://support.google.com/admob/answer/13063114">Ad
+inspector</a>, an in-app overlay that runs on registered test devices.
+It shows SDK request logs and the mediation waterfall, lists adapter
+status, and offers single-ad-source testing, which expires after 60
+minutes and requires a force restart. AdMob also shows
+<code>app-ads.txt</code> verification status in the account and has a
+"Check for updates" action (<a
+href="https://support.google.com/admob/answer/9363762">help
+page</a>).</li>
+</ul>
+<p>So "debugging tools for integrators" isn't new. The possible gap is
+narrower: a <strong>release-build readiness signal</strong> that catches
+test configuration shipped to production. Even that claim should be
+checked against current competitor documentation before anyone presents
+it as differentiation.</p>
+<h3 id="48-smallest-useful-experiment">4.8 Smallest useful
+experiment</h3>
+<p>Don't start with the dashboard. Run two cheap steps in order.</p>
+<p><strong>Step 0, a fix that needs no experiment:</strong> fix the
+Unity sample project (V1). It's a verified defect. Ship it and track it
+as a bug fix, not as a hypothesis.</p>
+<p><strong>Step 1, a four-week concierge experiment for OP-A and
+OP-B:</strong></p>
+<ul>
+<li><strong>Population:</strong> apps that make their first
+release-build init during the window, excluding apps under 50 DAU on day
+3.</li>
+<li><strong>Randomization:</strong> by publisher account, 50/50.</li>
+<li><strong>Treatment:</strong> on day 2 after first release-build init,
+an automated check runs (test mode seen in release build?
+<code>app-ads.txt</code> verified after 48 h? store website linked?). If
+something fails, the publisher gets one specific email: what we saw, why
+it matters, and the exact fix.</li>
+<li><strong>Control:</strong> current onboarding emails.</li>
+<li><strong>What we're not building yet:</strong> dashboard UI. A script
+plus an email template is enough to learn whether specific, timely
+diagnosis changes behavior.</li>
+</ul>
+<p><strong>Power caveat:</strong> with maybe 300–400 eligible apps in
+four weeks, only a large effect will be distinguishable from noise.
+Agree in advance that this is a directional test and what result would
+count as "large".</p>
+<h3 id="49-primary-outcome-and-guardrails">4.9 Primary outcome and
+guardrails</h3>
+<p><strong>Primary outcome (product outcome):</strong> % of eligible
+apps with ≥1 live paid impression within 14 days of first release-build
+init.</p>
+<p><strong>Revenue is measured too, and it's a hypothesis, not the
+goal.</strong> Define each money term separately, because they move
+differently. One hypothetical publisher-day:</p>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Definition</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Advertiser spend</td>
+<td>What advertisers pay for impressions on this app</td>
+<td>20,000 rewarded impressions at €12.00 CPM →
+<strong>€240.00</strong></td>
+</tr>
+<tr>
+<td>Platform revenue</td>
+<td>Platform's share of spend (hypothetical 30% take rate)</td>
+<td>€240 × 0.30 = <strong>€72.00</strong></td>
+</tr>
+<tr>
+<td>Publisher earnings</td>
+<td>Publisher's share</td>
+<td>€240 − €72 = <strong>€168.00</strong></td>
+</tr>
+<tr>
+<td>Publisher eCPM</td>
+<td>Earnings per 1,000 impressions, from the publisher's view</td>
+<td>€168 / 20,000 × 1,000 = <strong>€8.40</strong></td>
+</tr>
+<tr>
+<td>Player rewards</td>
+<td>In-game currency granted per completed view; a cost to the
+publisher's game economy, <strong>not</strong> cash from the
+platform</td>
+<td>20,000 × 50 coins</td>
+</tr>
+<tr>
+<td>Contribution margin (platform)</td>
+<td>Platform revenue minus variable costs for this supply</td>
+<td>€72 − €4 serving − €1 payment/FX − €3 support =
+<strong>€64.00</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Why contribution margin is here:</strong> if the experiment
+increases activation but each newly activated app produces two support
+tickets, platform revenue rises while margin may not.</p>
+<p><strong>Guardrails</strong> (each with a threshold agreed before the
+experiment starts):</p>
+<ul>
+<li><strong>Fraud:</strong> invalid-traffic rate on newly activated apps
+must not exceed the baseline for comparable new apps. If the onboarding
+pushes low-quality apps live faster, advertisers pay for it.</li>
+<li><strong>Advertiser outcomes:</strong> post-install conversion rate
+or ROAS on campaigns delivering to new supply must not drop, and should
+be segmented so new inventory can be compared.</li>
+<li><strong>Support burden:</strong> tickets per treated publisher must
+not rise, given the emails might confuse people.</li>
+<li><strong>Player experience:</strong> the publisher's day-7 retention
+must not drop. This is a weak signal, because our email doesn't touch
+players, but publishers who suddenly see revenue sometimes add
+aggressive ad placements.</li>
+<li><strong>False diagnosis rate:</strong> % of "you have a problem"
+emails sent to publishers whose setup was fine. QA can measure this
+directly (§5).</li>
+</ul>
+<h3 id="410-decision-rule-written-before-results-arrive">4.10 Decision
+rule, written before results arrive</h3>
+<ul>
+<li><strong>Continue</strong> (fund the dashboard readiness check):
+treatment beats control by ≥8 percentage points on the primary outcome,
+guardrails hold, false-diagnosis rate stays below 5%.</li>
+<li><strong>Revise:</strong> the effect is positive but small,
+<em>or</em> most of the effect comes from one check, for example test
+mode only. Then build only that check, inside the SDK.</li>
+<li><strong>Stop:</strong> no difference, or the false-diagnosis rate
+exceeds 5%. Specific diagnosis isn't the bottleneck, so look at OP-C or
+demand-side causes instead.</li>
+</ul>
+<p>The PO owns the decision and the order. QA's job is to make sure that
+when the decision is made, nobody is guessing about what the numbers
+mean.</p>
+<hr />
+<h2
+id="5-what-qa-can-do-now-the-readiness-check-is-itself-a-product-that-can-be-wrong">5.
+What QA can do now: the readiness check is itself a product that can be
+wrong</h2>
+<p>If the team builds any automated diagnosis, its false positives
+become a new support problem. These are test ideas for the check's
+<strong>oracle</strong>, mostly taken from the documented crawler
+behavior above:</p>
+<p><strong>Test mode detection</strong></p>
+<ul>
+<li>Release build with test device IDs set → must flag.</li>
+<li>Debug build on a test device → must <strong>not</strong> flag.</li>
+<li>Internal QA build signed for release, intentionally in test mode (a
+legitimate use) → is there an allowlist? Who maintains it?</li>
+<li>An SDK version too old to report <code>test_mode</code> → "unknown",
+not "pass".</li>
+</ul>
+<p><strong><code>app-ads.txt</code> verification</strong></p>
+<ul>
+<li>File correct but younger than the 24 h crawl window → "pending", not
+"missing".</li>
+<li>Store URL <code>https://www.studio.example/games</code> → crawler
+should use the hostname, with <code>www.</code> handled per the
+partner's documented rule.</li>
+<li>Developer URL on a deeper subdomain than the crawler supports →
+specific message, not a generic failure.</li>
+<li>Redirect from http to https, and to a different domain → check
+behavior against each partner's documented rules.</li>
+<li>File has a UTF-8 BOM, CRLF line endings, comment lines, trailing
+whitespace, uppercase <code>DIRECT</code>/lowercase
+<code>direct</code>.</li>
+<li>Correct domain but wrong publisher account ID (a very common
+copy-paste error).</li>
+<li>Entry present as <code>RESELLER</code> where <code>DIRECT</code> is
+expected.</li>
+<li>Store listing updated, but the store change hasn't propagated yet
+(also up to 24 h in AdMob's case).</li>
+</ul>
+<p><strong>Message quality</strong> (supportability)</p>
+<ul>
+<li>Does each failure message say what we observed, when, and what to
+change? "app-ads.txt not verified" with no timestamp produces a support
+ticket.</li>
+</ul>
+<p><strong>Mock versus real.</strong> Run the crawler checks against a
+local fake web server for the file-format cases. Run <em>at least
+one</em> end-to-end check on a real test domain and a real (test) store
+listing, because only that shows real crawl timing. Keep the two kinds
+of evidence in separate reports.</p>
+<hr />
+<h2 id="6-one-po-responsibility-to-practise-this-week">6. One PO
+responsibility to practise this week</h2>
+<p><strong>Co-run three publisher interviews with your PO.</strong> Pick
+publishers from the stalled cohort, including at least one from the
+"none of the signals" bucket. You take notes and the PO leads, or the
+reverse. Ask about the journey, not the feature:</p>
+<ul>
+<li>"Walk me through the day you shipped. What did you check before
+release?"</li>
+<li>"When you saw €0, what did you think was happening? What did you
+try?"</li>
+<li>"How did you know when it was working?" (Or: "How would you have
+known?")</li>
+<li>Avoid "Would you use a readiness dashboard?" People reliably say yes
+to hypothetical features.</li>
+</ul>
+<p>Then bring one artifact to the PO: the opportunity note above,
+updated with what the interviews confirmed or contradicted. Offer it as
+<strong>input to backlog ordering</strong>, not as a ranking. Saying
+"here's what the evidence supports and how confident I am" builds trust.
+Saying "this should be next sprint" puts the PO's decision in your
+hands.</p>
+<p><strong>Career connection:</strong> this investigation draws on
+skills from several roles. Auditing SDK payloads and writing the crawler
+test harness is SDET work. Understanding crawl timing, data freshness,
+and how a release build differs from a debug build is DevOps and
+platform thinking. Writing an opportunity note with a decision rule is
+product ownership practice. You don't need a new title to start
+practising all three.</p>
+<hr />
+<h2 id="7-challenge-6090-minutes">7. Challenge (60–90 minutes)</h2>
+<p>Choose a developer-facing integration journey you know or can
+explore. It can be your product or a public one: a payments SDK sandbox,
+an analytics SDK, a sports-data API trial, a smart-meter data-access
+portal.</p>
+<ol type="1">
+<li><strong>Map 5–7 journey stages</strong> using the table format from
+§2. For each stage, write down at least one thing that must be true
+<em>outside your code</em>.</li>
+<li><strong>Find one stage where "it works in test" and "it works for
+real" can differ.</strong> Write down the exact signal that would
+distinguish them, such as a field, log line, or status.</li>
+<li><strong>Write a one-page opportunity note</strong> with the §4
+headings. Label every statement as Observation / Hypothesis / Verified
+cause. If your evidence is invented, mark it <em>hypothetical</em>.</li>
+<li><strong>Check one existing capability.</strong> Name one comparable
+product and link the specific documentation for the capability you
+compare against.</li>
+<li><strong>Write the decision rule</strong> (continue / revise / stop)
+with numeric thresholds <em>before</em> imagining any results.</li>
+</ol>
+<p><strong>Completion evidence:</strong> a document with the journey
+table, a labelled evidence table containing at least six rows, one cited
+competitor capability, and a decision rule. <strong>Checkpoint:</strong>
+could your PO read the note and tell, without asking you, which
+statements you have <em>proven</em> and which you only <em>suspect</em>?
+If not, revise the labels.</p>
+<hr />
+<h3 id="sources">Sources</h3>
+<ul>
+<li>James Bach, <a
+href="https://www.satisfice.com/download/heuristic-test-strategy-model">Heuristic
+Test Strategy Model v6.3, Satisfice</a>: product factors (Operations),
+quality criteria (Installability, Development), project elements
+(Customers, Information)</li>
+<li>Teresa Torres, <a
+href="https://www.producttalk.org/2023/12/opportunity-solution-trees/">Opportunity
+Solution Trees, Product Talk</a>: opportunity vs. solution, product vs.
+business outcomes, why effort is judged at the solution stage</li>
+<li>Google AdMob Help, <a
+href="https://support.google.com/admob/answer/9363762">Set up an
+app-ads.txt file for your app</a>: developer-website requirement,
+hostname and subdomain crawling, 24-hour verification</li>
+<li>Google for Developers, <a
+href="https://developers.google.com/admob/android/test-ads">Enable test
+ads (Android)</a>: invalid-activity risk, demo ad unit IDs, removing
+test configuration before release</li>
+<li>Google AdMob Help, <a
+href="https://support.google.com/admob/answer/13063114">Ad
+inspector</a>: SDK request logs, mediation waterfall, adapter status,
+single-ad-source testing</li>
+<li>IAB Tech Lab, <a
+href="https://raw.githubusercontent.com/InteractiveAdvertisingBureau/Supply-Chain-Validation/main/ads.txt%20v1.1.md">ads.txt
+Specification v1.1 (GitHub)</a>: record format used by app-ads.txt</li>
+<li>Ministry of Testing, <a
+href="https://www.ministryoftesting.com/software-testing-glossary/user-journey">Glossary:
+User journey</a></li>
+</ul>
+</article>
+  <nav class="article-neighbors" aria-label="More articles"><a href="/qa-blog/posts/qa-thinking-day-64.html" rel="prev"><span>Previous</span>&quot;14 Passed, 3 Healed&quot;: Check an AI Agent&#39;s Test Report Before You Trust the Green</a></nav>
+  <a class="back-link" href="/qa-blog/">← Back to all writing</a>
+</main>
+  <footer class="site-footer"><div class="content-width"><span>QA Field Notes</span><span>Testing, quality, and the decisions between them.</span></div></footer>
+</body>
+</html>
